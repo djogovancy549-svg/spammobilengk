@@ -7,8 +7,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -46,7 +48,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Calendar
 import kotlin.math.roundToInt
+
+private const val MAX_ATTENDANCE_PHOTOS = 2
 
 @Composable
 fun AttendanceScreen(
@@ -62,11 +67,25 @@ fun AttendanceScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
+    val effectiveOfficeConfig = remember(officeConfig) {
+        val def = OfficeAttendanceConfig()
+        if (officeConfig == null || !officeConfig.isConfigured) def else officeConfig
+    }
+
+    var selectedSession by remember {
+        val cal = Calendar.getInstance()
+        val current = AttendanceSession.at(
+            cal.get(Calendar.HOUR_OF_DAY),
+            cal.get(Calendar.MINUTE)
+        ) ?: AttendanceSession.first
+        mutableStateOf(current)
+    }
+
     var location by remember { mutableStateOf<Location?>(null) }
     var loadingLocation by remember { mutableStateOf(false) }
     var locationError by remember { mutableStateOf<String?>(null) }
 
-    val fieldPhotos = remember { mutableStateListOf<PendingPhotoAttachment>() }
+    val attachedPhotos = remember { mutableStateListOf<PendingPhotoAttachment>() }
     var photoError by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -102,7 +121,7 @@ fun AttendanceScreen(
                     locationError = "Gagal mengambil lokasi GPS."
                     loadingLocation = false
                 }
-        } catch (e: SecurityException) {
+        } catch (_: SecurityException) {
             locationError = "Izin lokasi diperlukan untuk absensi."
             loadingLocation = false
         } catch (e: Exception) {
@@ -133,7 +152,10 @@ fun AttendanceScreen(
         coroutineScope.launch {
             photoError = null
             for (uri in uris) {
-                if (fieldPhotos.size >= 5) break
+                if (attachedPhotos.size >= MAX_ATTENDANCE_PHOTOS) {
+                    photoError = "Maksimal $MAX_ATTENDANCE_PHOTOS foto per sesi absensi."
+                    break
+                }
                 val bytes = withContext(Dispatchers.IO) {
                     mediaStore.compressImageToJpeg(uri, maxDimension = 1280, quality = 80)
                 }
@@ -142,9 +164,9 @@ fun AttendanceScreen(
                 } else if (bytes.size > 4 * 1024 * 1024) {
                     photoError = "Ukuran foto melebihi batas 4 MB."
                 } else {
-                    fieldPhotos.add(
+                    attachedPhotos.add(
                         PendingPhotoAttachment(
-                            fileName = "lapangan_${System.currentTimeMillis()}_${fieldPhotos.size + 1}.jpg",
+                            fileName = "${type.name}_${selectedSession.name}_${System.currentTimeMillis()}_${attachedPhotos.size + 1}.jpg",
                             mimeType = "image/jpeg",
                             bytes = bytes,
                             previewUriString = uri.toString()
@@ -165,10 +187,10 @@ fun AttendanceScreen(
     }
 
     val launchCamera: () -> Unit = {
-        if (fieldPhotos.size >= 5) {
-            photoError = "Maksimal 5 foto untuk absensi lapangan."
+        if (attachedPhotos.size >= MAX_ATTENDANCE_PHOTOS) {
+            photoError = "Maksimal $MAX_ATTENDANCE_PHOTOS foto untuk setiap absensi."
         } else {
-            val file = File(context.cacheDir, "field_cam_${System.currentTimeMillis()}.jpg")
+            val file = File(context.cacheDir, "absen_cam_${System.currentTimeMillis()}.jpg")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             pendingCameraUri = uri
             cameraLauncher.launch(uri)
@@ -186,7 +208,7 @@ fun AttendanceScreen(
     }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 5)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = MAX_ATTENDANCE_PHOTOS)
     ) { uris ->
         if (uris.isNotEmpty()) {
             addPhotoUris(uris)
@@ -199,10 +221,10 @@ fun AttendanceScreen(
 
     val accent = if (type == AttendanceType.office) PrimaryBlue else EmeraldGreen
 
-    val officeDistanceMeters = remember(location, officeConfig) {
+    val officeDistanceMeters = remember(location, effectiveOfficeConfig) {
         val loc = location
-        val cfgLat = officeConfig?.latitude
-        val cfgLng = officeConfig?.longitude
+        val cfgLat = effectiveOfficeConfig.latitude
+        val cfgLng = effectiveOfficeConfig.longitude
         if (loc != null && cfgLat != null && cfgLng != null) {
             val results = FloatArray(1)
             Location.distanceBetween(loc.latitude, loc.longitude, cfgLat, cfgLng, results)
@@ -214,7 +236,7 @@ fun AttendanceScreen(
 
     val canSubmit = !isSubmitting &&
         location != null &&
-        (type == AttendanceType.office || fieldPhotos.isNotEmpty())
+        (type == AttendanceType.office || attachedPhotos.isNotEmpty())
 
     Scaffold(
         topBar = {
@@ -253,8 +275,8 @@ fun AttendanceScreen(
                             style = TextStyle(color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = if (type == AttendanceType.office) "Validasi GPS radius kantor" else "GPS & 1–5 foto bukti lapangan",
-                            style = TextStyle(color = Color.White.copy(alpha = 0.8f), fontSize = 12.sp)
+                            text = "${selectedSession.label} • Maks. $MAX_ATTENDANCE_PHOTOS foto",
+                            style = TextStyle(color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp)
                         )
                     }
                 }
@@ -276,11 +298,77 @@ fun AttendanceScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // 3-Session Selector Card
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Sesi Absensi (3 Sesi Harian)",
+                            style = TextStyle(color = DarkNavy, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        )
+                        AttendanceSession.values().forEach { session ->
+                            val isSelected = selectedSession == session
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) accent.copy(alpha = 0.12f) else SurfaceBg,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) accent else BorderLine
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !isSubmitting) {
+                                        selectedSession = session
+                                    }
+                                    .testTag("session_option_${session.name}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = session.label,
+                                            style = TextStyle(
+                                                color = if (isSelected) accent else DarkNavy,
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                        Text(
+                                            text = session.timeRange,
+                                            style = TextStyle(color = MutedText, fontSize = 11.5.sp)
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isSelected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                        contentDescription = session.label,
+                                        tint = if (isSelected) accent else MutedText
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // GPS Card
                 Card(
                     shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 5.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -293,9 +381,9 @@ fun AttendanceScreen(
                             imageVector = Icons.Rounded.MyLocation,
                             contentDescription = null,
                             tint = accent,
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(44.dp)
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         if (loadingLocation) {
                             CircularProgressIndicator(color = accent)
                             Spacer(modifier = Modifier.height(10.dp))
@@ -307,7 +395,7 @@ fun AttendanceScreen(
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Lat: ${location!!.latitude.format(5)}, Lng: ${location!!.longitude.format(5)}",
+                                text = "GPS Anda: ${location!!.latitude.format(5)}, ${location!!.longitude.format(5)}",
                                 style = TextStyle(color = MutedText, fontSize = 13.sp)
                             )
                             Spacer(modifier = Modifier.height(4.dp))
@@ -315,53 +403,52 @@ fun AttendanceScreen(
                                 text = "Akurasi: ${location!!.accuracy.format(1)} meter",
                                 style = TextStyle(color = accent, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                             )
-
-                            if (type == AttendanceType.office && officeConfig != null) {
-                                Spacer(modifier = Modifier.height(12.dp))
-                                if (!officeConfig.isConfigured) {
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFFFEF3C7)
-                                    ) {
-                                        Text(
-                                            text = "Koordinat kantor belum diatur pada tab Pengaturan Google Sheet.",
-                                            style = TextStyle(color = Color(0xFF92400E), fontSize = 12.sp),
-                                            modifier = Modifier.padding(10.dp)
-                                        )
-                                    }
-                                } else if (officeDistanceMeters != null) {
-                                    val withinRadius = officeDistanceMeters <= officeConfig.radiusMeters
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (withinRadius) EmeraldGreen.copy(alpha = 0.12f) else Color(0xFFFEF2F2)
-                                    ) {
-                                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                            Text(
-                                                text = if (withinRadius) {
-                                                    "Dalam radius kantor (${officeDistanceMeters.roundToInt()} m / maks ${officeConfig.radiusMeters.roundToInt()} m)"
-                                                } else {
-                                                    "Di luar radius kantor (${officeDistanceMeters.roundToInt()} m / batas ${officeConfig.radiusMeters.roundToInt()} m)"
-                                                },
-                                                style = TextStyle(
-                                                    color = if (withinRadius) EmeraldGreen else Color(0xFFB91C1C),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = "Batas waktu absen kantor: ${officeConfig.deadline}",
-                                                style = TextStyle(color = MutedText, fontSize = 11.sp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
                         } else {
                             Text(
                                 text = locationError ?: "Lokasi belum diambil",
                                 style = TextStyle(color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
                             )
+                        }
+
+                        if (effectiveOfficeConfig.latitude != null && effectiveOfficeConfig.longitude != null) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            val withinRadius = officeDistanceMeters != null &&
+                                officeDistanceMeters <= effectiveOfficeConfig.radiusMeters
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = when {
+                                    officeDistanceMeters == null -> SurfaceBg
+                                    withinRadius -> EmeraldGreen.copy(alpha = 0.12f)
+                                    else -> Color(0xFFFEF2F2)
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                    Text(
+                                        text = "Kantor: ${effectiveOfficeConfig.latitude.format(5)}, ${effectiveOfficeConfig.longitude.format(5)}",
+                                        style = TextStyle(color = DarkNavy, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    if (officeDistanceMeters != null) {
+                                        Text(
+                                            text = if (withinRadius) {
+                                                "Di dalam radius kantor (${officeDistanceMeters.roundToInt()} m / maks ${effectiveOfficeConfig.radiusMeters.roundToInt()} m)"
+                                            } else {
+                                                "Jarak ke kantor ${officeDistanceMeters.roundToInt()} m (radius kantor ${effectiveOfficeConfig.radiusMeters.roundToInt()} m)"
+                                            },
+                                            style = TextStyle(
+                                                color = if (withinRadius) EmeraldGreen else Color(0xFFB91C1C),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                    Text(
+                                        text = "Batas masuk pagi: ${effectiveOfficeConfig.deadline} WITA",
+                                        style = TextStyle(color = MutedText, fontSize = 11.sp)
+                                    )
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(14.dp))
@@ -378,134 +465,136 @@ fun AttendanceScreen(
                     }
                 }
 
-                // Field Attendance Photos (1-5 required by Code.gs)
-                if (type == AttendanceType.field) {
-                    Card(
-                        shape = RoundedCornerShape(22.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 5.dp),
-                        modifier = Modifier.fillMaxWidth()
+                // Photo Upload Card (Max 2 photos for all attendance types)
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Foto Bukti Lapangan",
-                                        style = TextStyle(color = DarkNavy, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                                    )
-                                    Text(
-                                        text = "Wajib melampirkan 1 hingga 5 foto untuk diunggah ke Drive",
-                                        style = TextStyle(color = MutedText, fontSize = 12.sp)
-                                    )
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = accent.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = "${fieldPhotos.size} / 5",
-                                        style = TextStyle(color = accent, fontWeight = FontWeight.Bold, fontSize = 12.sp),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(14.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                                            launchCamera()
-                                        } else {
-                                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                        }
-                                    },
-                                    enabled = !isSubmitting && fieldPhotos.size < 5,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("field_camera_button")
-                                ) {
-                                    Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Kamera", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        galleryPickerLauncher.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    },
-                                    enabled = !isSubmitting && fieldPhotos.size < 5,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("field_gallery_button")
-                                ) {
-                                    Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Galeri", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                }
-                            }
-
-                            if (photoError != null) {
-                                Spacer(modifier = Modifier.height(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = photoError!!,
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = TextStyle(fontSize = 12.sp)
+                                    text = "Unggah Foto Absensi",
+                                    style = TextStyle(color = DarkNavy, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = if (type == AttendanceType.field) {
+                                        "Wajib 1 hingga maksimal $MAX_ATTENDANCE_PHOTOS foto bukti"
+                                    } else {
+                                        "Opsional hingga maksimal $MAX_ATTENDANCE_PHOTOS foto"
+                                    },
+                                    style = TextStyle(color = MutedText, fontSize = 12.sp)
                                 )
                             }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = accent.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "${attachedPhotos.size} / $MAX_ATTENDANCE_PHOTOS",
+                                    style = TextStyle(color = accent, fontWeight = FontWeight.Bold, fontSize = 12.sp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
 
-                            if (fieldPhotos.isNotEmpty()) {
-                                Spacer(modifier = Modifier.height(14.dp))
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    itemsIndexed(fieldPhotos) { index, item ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(92.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .border(1.dp, BorderLine, RoundedCornerShape(14.dp))
-                                        ) {
-                                            AsyncImage(
-                                                model = Uri.parse(item.previewUriString),
-                                                contentDescription = "Foto lapangan ${index + 1}",
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
-                                            if (!isSubmitting) {
-                                                IconButton(
-                                                    onClick = { fieldPhotos.removeAt(index) },
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopEnd)
-                                                        .padding(4.dp)
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color.Black.copy(alpha = 0.65f))
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Close,
-                                                        contentDescription = "Hapus foto",
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                        launchCamera()
+                                    } else {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                },
+                                enabled = !isSubmitting && attachedPhotos.size < MAX_ATTENDANCE_PHOTOS,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("field_camera_button")
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Kamera", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    galleryPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                enabled = !isSubmitting && attachedPhotos.size < MAX_ATTENDANCE_PHOTOS,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("field_gallery_button")
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Galeri", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+
+                        if (photoError != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = photoError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = TextStyle(fontSize = 12.sp)
+                            )
+                        }
+
+                        if (attachedPhotos.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                itemsIndexed(attachedPhotos) { index, item ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(92.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(1.dp, BorderLine, RoundedCornerShape(14.dp))
+                                    ) {
+                                        AsyncImage(
+                                            model = Uri.parse(item.previewUriString),
+                                            contentDescription = "Foto absensi ${index + 1}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        if (!isSubmitting) {
+                                            IconButton(
+                                                onClick = { attachedPhotos.removeAt(index) },
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.65f))
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Hapus foto",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
                                             }
                                         }
                                     }
@@ -519,7 +608,7 @@ fun AttendanceScreen(
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFFFEF2F2),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFECACA)),
+                        border = BorderStroke(1.dp, Color(0xFFFECACA)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -545,16 +634,22 @@ fun AttendanceScreen(
                     onSubmit(
                         PendingAttendanceSubmission(
                             type = type,
+                            session = selectedSession,
                             latitude = currentLoc.latitude,
                             longitude = currentLoc.longitude,
                             accuracy = if (currentLoc.hasAccuracy()) currentLoc.accuracy else null,
-                            photos = if (type == AttendanceType.field) fieldPhotos.toList() else emptyList()
+                            photos = attachedPhotos.take(MAX_ATTENDANCE_PHOTOS)
                         )
                     )
                 },
                 enabled = canSubmit,
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = accent),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = Color.White,
+                    disabledContainerColor = accent.copy(alpha = 0.5f),
+                    disabledContentColor = Color.White
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
@@ -569,14 +664,14 @@ fun AttendanceScreen(
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = submitStatusText ?: "Mengirim ke Google Sheets...",
-                        style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     )
                 } else {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = Color.White)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Kirim Presensi",
-                        style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        text = "Kirim Presensi (${selectedSession.label})",
+                        style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     )
                 }
             }

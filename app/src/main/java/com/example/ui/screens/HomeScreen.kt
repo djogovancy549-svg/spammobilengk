@@ -213,52 +213,95 @@ fun HomeScreen(
 
                 Spacer(modifier = Modifier.height(18.dp))
 
-                // Live Session Card
+                // Live 3-Session Card
                 Card(
                     shape = RoundedCornerShape(20.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .background(
-                                    color = (if (currentSession != null) PrimaryBlue else Color(0xFFD97706)).copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(14.dp)
-                                ),
-                            contentAlignment = Alignment.Center
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = if (currentSession != null) Icons.Rounded.AlarmOn else Icons.Rounded.AlarmOff,
-                                contentDescription = null,
-                                tint = if (currentSession != null) PrimaryBlue else Color(0xFFD97706)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(
+                                        color = (if (currentSession != null) PrimaryBlue else Color(0xFFD97706)).copy(alpha = 0.12f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (currentSession != null) Icons.Rounded.AlarmOn else Icons.Rounded.AlarmOff,
+                                    contentDescription = null,
+                                    tint = if (currentSession != null) PrimaryBlue else Color(0xFFD97706)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = currentSession?.label ?: "Di Luar Jam Sesi Aktif",
+                                    style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                )
+                                Text(
+                                    text = currentSession?.timeRange ?: "Jadwal harian terbagi dalam 3 sesi",
+                                    style = TextStyle(color = MutedText, fontSize = 12.sp)
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = PrimaryBlue.copy(alpha = 0.1f)
+                            ) {
+                                Text(
+                                    text = "${todayRecords.size}/3 sesi",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    style = TextStyle(color = PrimaryBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = currentSession?.label ?: "Di Luar Sesi Presensi",
-                                style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            )
-                            Text(
-                                text = currentSession?.timeRange ?: "Sesi berikutnya: 07:00 / 12:00 / 15:00",
-                                style = TextStyle(color = MutedText, fontSize = 12.sp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = PrimaryBlue.copy(alpha = 0.1f)
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = "${todayRecords.size} kali absen",
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                style = TextStyle(color = PrimaryBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            )
+                            AttendanceSession.values().forEach { s ->
+                                val isActive = currentSession == s
+                                val doneToday = todayRecords.any { it.session == s.label }
+                                val chipColor = when {
+                                    doneToday -> EmeraldGreen
+                                    isActive -> PrimaryBlue
+                                    else -> MutedText
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = chipColor.copy(alpha = if (doneToday || isActive) 0.12f else 0.06f),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = s.label.substringBefore(" ("),
+                                            style = TextStyle(
+                                                color = chipColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = s.timeRange.substringBefore(" WITA"),
+                                            style = TextStyle(color = MutedText, fontSize = 9.5.sp),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -527,12 +570,13 @@ fun AttendanceRecordTile(record: AttendanceRecord) {
                     text = record.type.title,
                     style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 )
+                val subtitleParts = buildList {
+                    add(formatter.format(record.time))
+                    if (!record.session.isNullOrBlank()) add(record.session)
+                    if (!record.locationName.isNullOrBlank() && record.locationName != "-") add(record.locationName)
+                }
                 Text(
-                    text = if (!record.locationName.isNullOrBlank() && record.locationName != "-") {
-                        "${formatter.format(record.time)} • ${record.locationName}"
-                    } else {
-                        formatter.format(record.time)
-                    },
+                    text = subtitleParts.joinToString(" • "),
                     style = TextStyle(color = MutedText, fontSize = 11.5.sp)
                 )
             }

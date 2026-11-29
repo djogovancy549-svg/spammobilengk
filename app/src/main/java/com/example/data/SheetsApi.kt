@@ -63,16 +63,17 @@ class SheetsApi {
             profilePhotoId = staffJson.optNullableString("profilePhotoId")
         )
 
+        val defaultCfg = OfficeAttendanceConfig()
         val configJson = data.optJSONObject("officeConfig")
         val officeConfig = if (configJson != null) {
             OfficeAttendanceConfig(
-                latitude = configJson.optNullableDouble("latitude"),
-                longitude = configJson.optNullableDouble("longitude"),
-                radiusMeters = configJson.optDouble("radiusMeters", 10.0),
-                deadline = configJson.optString("deadline", "08:00").ifBlank { "08:00" }
+                latitude = configJson.optNullableDouble("latitude") ?: defaultCfg.latitude,
+                longitude = configJson.optNullableDouble("longitude") ?: defaultCfg.longitude,
+                radiusMeters = configJson.optDouble("radiusMeters", defaultCfg.radiusMeters),
+                deadline = configJson.optString("deadline", defaultCfg.deadline).ifBlank { defaultCfg.deadline }
             )
         } else {
-            OfficeAttendanceConfig()
+            defaultCfg
         }
 
         return LoginSessionData(
@@ -172,6 +173,7 @@ class SheetsApi {
     suspend fun saveAttendance(
         token: String,
         type: AttendanceType,
+        session: AttendanceSession,
         latitude: Double,
         longitude: Double,
         accuracy: Float?,
@@ -179,12 +181,13 @@ class SheetsApi {
     ) {
         val attendanceObj = JSONObject().apply {
             put("type", type.name)
+            put("session", session.label)
             put("latitude", latitude)
             put("longitude", longitude)
             if (accuracy != null) {
                 put("accuracy", accuracy.toDouble())
             }
-            put("photoIds", JSONArray(photoIds))
+            put("photoIds", JSONArray(photoIds.take(2)))
         }
         val payload = JSONObject().apply {
             put("action", "saveAttendance")
@@ -216,10 +219,11 @@ class SheetsApi {
         submission: PendingAttendanceSubmission,
         onStatus: (String) -> Unit
     ) {
+        val photosToUpload = submission.photos.take(2)
         val uploadedPhotoIds = mutableListOf<String>()
-        if (submission.type == AttendanceType.field && submission.photos.isNotEmpty()) {
-            for ((idx, photo) in submission.photos.withIndex()) {
-                onStatus("Mengunggah foto (${idx + 1}/${submission.photos.size})...")
+        if (photosToUpload.isNotEmpty()) {
+            for ((idx, photo) in photosToUpload.withIndex()) {
+                onStatus("Mengunggah foto (${idx + 1}/${photosToUpload.size})...")
                 try {
                     val uploaded = uploadPhoto(
                         token = token,
@@ -230,22 +234,42 @@ class SheetsApi {
                     uploadedPhotoIds.add(uploaded.id)
                 } catch (e: ApiException) {
                     if (isUnknownActionError(e)) {
-                        // Dashboard Code.gs does not have uploadPhoto; fallback directly to absen
                         break
                     }
                     throw e
                 }
             }
         }
-        onStatus("Menyimpan presensi ke Google Sheets...")
-        saveAttendance(
-            token = token,
-            type = submission.type,
-            latitude = submission.latitude,
-            longitude = submission.longitude,
-            accuracy = submission.accuracy,
-            photoIds = uploadedPhotoIds
-        )
+        onStatus("Menyimpan presensi (${submission.session.label})...")
+        try {
+            saveAttendance(
+                token = token,
+                type = submission.type,
+                session = submission.session,
+                latitude = submission.latitude,
+                longitude = submission.longitude,
+                accuracy = submission.accuracy,
+                photoIds = uploadedPhotoIds
+            )
+        } catch (e: ApiException) {
+            val msg = e.message.orEmpty()
+            if (submission.type == AttendanceType.office &&
+                uploadedPhotoIds.isNotEmpty() &&
+                msg.contains("Jumlah foto", ignoreCase = true)
+            ) {
+                saveAttendance(
+                    token = token,
+                    type = submission.type,
+                    session = submission.session,
+                    latitude = submission.latitude,
+                    longitude = submission.longitude,
+                    accuracy = submission.accuracy,
+                    photoIds = emptyList()
+                )
+            } else {
+                throw e
+            }
+        }
     }
 
     suspend fun updateProfilePhoto(

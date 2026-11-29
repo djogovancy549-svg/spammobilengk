@@ -64,9 +64,9 @@ data class AttendanceRecord(
 )
 
 data class OfficeAttendanceConfig(
-    val latitude: Double? = null,
-    val longitude: Double? = null,
-    val radiusMeters: Double = 10.0,
+    val latitude: Double? = -8.560708755318950,
+    val longitude: Double? = 121.26776008359900,
+    val radiusMeters: Double = 35.0,
     val deadline: String = "08:00"
 ) {
     val isConfigured: Boolean
@@ -93,6 +93,7 @@ data class PendingPhotoAttachment(
 
 data class PendingAttendanceSubmission(
     val type: AttendanceType,
+    val session: AttendanceSession,
     val latitude: Double,
     val longitude: Double,
     val accuracy: Float?,
