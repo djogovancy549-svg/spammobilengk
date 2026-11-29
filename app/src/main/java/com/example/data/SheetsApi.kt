@@ -1,0 +1,650 @@
+package com.example.data
+
+import android.util.Base64
+import com.example.model.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+
+class SessionExpiredException(message: String) : Exception(message)
+class ApiException(message: String) : Exception(message)
+
+class SheetsApi {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    val isConfigured: Boolean = true
+
+    companion object {
+        const val SERVER_URL =
+            "https://script.google.com/macros/s/AKfycbyMWISoK5ekOny59ff3KF8tEAni1xVn_H9-pMhC-XwUSALKofCY54nMV_a5PB0q6Rge/exec"
+    }
+
+    suspend fun login(staffId: String, pin: String): LoginSessionData {
+        val payload = JSONObject().apply {
+            put("action", "login")
+            put("staffId", staffId.trim())
+            put("pin", pin.trim())
+        }
+        val data = postObject(payload)
+        val token = data.optString("token")
+        if (token.isBlank()) {
+            throw ApiException("Token sesi tidak diterima dari server.")
+        }
+
+        // Supports both Mobile Code.gs ("staff") and Dashboard Code.gs ("user")
+        val staffJson = data.optJSONObject("staff") ?: data.optJSONObject("user")
+            ?: throw ApiException("Data staf tidak ditemukan pada respons server.")
+
+        val staff = StaffProfile(
+            id = staffJson.optString("id").ifBlank { staffId.trim() },
+            name = staffJson.optString("name").ifBlank { staffJson.optString("nama") },
+            unit = staffJson.optString("unit", "-"),
+            role = staffJson.optString("role", "STAF").ifBlank { "STAF" },
+            profilePhotoId = staffJson.optNullableString("profilePhotoId")
+        )
+
+        val configJson = data.optJSONObject("officeConfig")
+        val officeConfig = if (configJson != null) {
+            OfficeAttendanceConfig(
+                latitude = configJson.optNullableDouble("latitude"),
+                longitude = configJson.optNullableDouble("longitude"),
+                radiusMeters = configJson.optDouble("radiusMeters", 10.0),
+                deadline = configJson.optString("deadline", "08:00").ifBlank { "08:00" }
+            )
+        } else {
+            OfficeAttendanceConfig()
+        }
+
+        return LoginSessionData(
+            token = token,
+            staff = staff,
+            officeConfig = officeConfig
+        )
+    }
+
+    suspend fun getAttendance(token: String): List<AttendanceRecord> {
+        val mobilePayload = JSONObject().apply {
+            put("action", "listAttendance")
+            put("token", token)
+        }
+        val array = try {
+            postArray(mobilePayload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            val dashPayload = JSONObject().apply {
+                put("name", "listAbsensi")
+                put("token", token)
+                put("args", JSONArray())
+            }
+            postArray(dashPayload)
+        }
+
+        val list = ArrayList<AttendanceRecord>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val rawTime = obj.optString("time").ifBlank { obj.optString("waktu") }
+            val time = parseServerDate(rawTime) ?: Date()
+            val cal = Calendar.getInstance().apply { this.time = time }
+            val session = AttendanceSession.at(
+                cal.get(Calendar.HOUR_OF_DAY),
+                cal.get(Calendar.MINUTE)
+            )?.label
+
+            val linksArr = obj.optJSONArray("photoLinks")
+            val links = mutableListOf<String>()
+            if (linksArr != null) {
+                for (j in 0 until linksArr.length()) {
+                    val link = linksArr.optString(j)
+                    if (link.isNotBlank()) links.add(link)
+                }
+            }
+
+            val typeStr = obj.optString("type").ifBlank { obj.optString("jenis") }
+            val type = if (typeStr.equals("field", ignoreCase = true) || typeStr.equals("Pulang", ignoreCase = true)) {
+                AttendanceType.field
+            } else {
+                AttendanceType.office
+            }
+
+            list.add(
+                AttendanceRecord(
+                    id = obj.optString("id").ifBlank { "${time.time}_$i" },
+                    type = type,
+                    time = time,
+                    staffId = obj.optString("staffId").ifBlank { obj.optString("id") },
+                    staffName = obj.optString("staffName").ifBlank { obj.optString("nama") },
+                    unit = obj.optString("unit"),
+                    latitude = obj.optNullableDouble("latitude") ?: obj.optNullableDouble("lat"),
+                    longitude = obj.optNullableDouble("longitude") ?: obj.optNullableDouble("lng"),
+                    accuracy = (obj.optNullableDouble("accuracy") ?: obj.optNullableDouble("akurasi"))?.toFloat(),
+                    photoLinks = links,
+                    session = session,
+                    locationName = obj.optNullableString("lokasi"),
+                    locationStatus = obj.optNullableString("status")
+                )
+            )
+        }
+        return list
+    }
+
+    suspend fun uploadPhoto(
+        token: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): PhotoUploadResult {
+        val payload = JSONObject().apply {
+            put("action", "uploadPhoto")
+            put("token", token)
+            put("name", name)
+            put("mimeType", mimeType)
+            put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+        val data = postObject(payload)
+        val id = data.optString("id")
+        val url = data.optString("url")
+        if (id.isBlank()) {
+            throw ApiException("Server tidak mengembalikan ID foto Google Drive.")
+        }
+        return PhotoUploadResult(id = id, url = url)
+    }
+
+    suspend fun saveAttendance(
+        token: String,
+        type: AttendanceType,
+        latitude: Double,
+        longitude: Double,
+        accuracy: Float?,
+        photoIds: List<String>
+    ) {
+        val attendanceObj = JSONObject().apply {
+            put("type", type.name)
+            put("latitude", latitude)
+            put("longitude", longitude)
+            if (accuracy != null) {
+                put("accuracy", accuracy.toDouble())
+            }
+            put("photoIds", JSONArray(photoIds))
+        }
+        val payload = JSONObject().apply {
+            put("action", "saveAttendance")
+            put("token", token)
+            put("attendance", attendanceObj)
+        }
+        try {
+            postObject(payload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            val jenis = if (type == AttendanceType.office) "Masuk" else "Pulang"
+            val dashPayload = JSONObject().apply {
+                put("name", "absen")
+                put("token", token)
+                put("args", JSONArray().apply {
+                    put(jenis)
+                    put(latitude)
+                    put(longitude)
+                    put((accuracy ?: 10f).toDouble())
+                    put(System.currentTimeMillis())
+                })
+            }
+            postObject(dashPayload)
+        }
+    }
+
+    suspend fun saveAttendanceWithOptionalPhotos(
+        token: String,
+        submission: PendingAttendanceSubmission,
+        onStatus: (String) -> Unit
+    ) {
+        val uploadedPhotoIds = mutableListOf<String>()
+        if (submission.type == AttendanceType.field && submission.photos.isNotEmpty()) {
+            for ((idx, photo) in submission.photos.withIndex()) {
+                onStatus("Mengunggah foto (${idx + 1}/${submission.photos.size})...")
+                try {
+                    val uploaded = uploadPhoto(
+                        token = token,
+                        name = photo.fileName,
+                        mimeType = photo.mimeType,
+                        bytes = photo.bytes
+                    )
+                    uploadedPhotoIds.add(uploaded.id)
+                } catch (e: ApiException) {
+                    if (isUnknownActionError(e)) {
+                        // Dashboard Code.gs does not have uploadPhoto; fallback directly to absen
+                        break
+                    }
+                    throw e
+                }
+            }
+        }
+        onStatus("Menyimpan presensi ke Google Sheets...")
+        saveAttendance(
+            token = token,
+            type = submission.type,
+            latitude = submission.latitude,
+            longitude = submission.longitude,
+            accuracy = submission.accuracy,
+            photoIds = uploadedPhotoIds
+        )
+    }
+
+    suspend fun updateProfilePhoto(
+        token: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray
+    ): String? {
+        val payload = JSONObject().apply {
+            put("action", "updateProfilePhoto")
+            put("token", token)
+            put("name", name)
+            put("mimeType", mimeType)
+            put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+        return try {
+            val data = postObject(payload)
+            data.optString("id").ifBlank { null }
+        } catch (e: ApiException) {
+            if (isUnknownActionError(e)) null else throw e
+        }
+    }
+
+    suspend fun getProfilePhoto(token: String): ByteArray? {
+        val payload = JSONObject().apply {
+            put("action", "getProfilePhoto")
+            put("token", token)
+        }
+        return try {
+            val data = postObject(payload)
+            val base64Str = data.optString("base64")
+            if (base64Str.isBlank()) null else Base64.decode(base64Str, Base64.DEFAULT)
+        } catch (e: ApiException) {
+            if (isUnknownActionError(e)) null else throw e
+        }
+    }
+
+    suspend fun listTasks(token: String, isLeader: Boolean = false): TaskDirectory {
+        val mobilePayload = JSONObject().apply {
+            put("action", "listTasks")
+            put("token", token)
+        }
+        try {
+            val data = postObject(mobilePayload)
+            val tasksArr = data.optJSONArray("tasks") ?: JSONArray()
+            val tasks = ArrayList<StaffTask>(tasksArr.length())
+            for (i in 0 until tasksArr.length()) {
+                val obj = tasksArr.optJSONObject(i) ?: continue
+                tasks.add(
+                    StaffTask(
+                        id = obj.optString("id"),
+                        createdAt = parseServerDate(obj.optNullableString("createdAt")),
+                        assignerId = obj.optString("assignerId"),
+                        assignerName = obj.optString("assignerName"),
+                        staffId = obj.optString("staffId"),
+                        staffName = obj.optString("staffName"),
+                        title = obj.optString("title"),
+                        description = obj.optString("description"),
+                        dueAt = parseServerDate(obj.optNullableString("dueAt")),
+                        status = obj.optString("status", "Diberikan"),
+                        acceptedAt = parseServerDate(obj.optNullableString("acceptedAt")),
+                        completedAt = parseServerDate(obj.optNullableString("completedAt")),
+                        report = obj.optNullableString("report"),
+                        verifiedAt = parseServerDate(obj.optNullableString("verifiedAt")),
+                        verificationNote = obj.optNullableString("verificationNote"),
+                        verifierId = obj.optString("verifierId"),
+                        verifierName = obj.optString("verifierName")
+                    )
+                )
+            }
+
+            val staffArr = data.optJSONArray("staff") ?: JSONArray()
+            val assignees = ArrayList<TaskAssignee>(staffArr.length())
+            for (i in 0 until staffArr.length()) {
+                val obj = staffArr.optJSONObject(i) ?: continue
+                assignees.add(
+                    TaskAssignee(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        unit = obj.optString("unit", "")
+                    )
+                )
+            }
+            return TaskDirectory(tasks = tasks, staff = assignees)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            // Fallback to Dashboard Code.gs (listTugas + listStaf)
+            val dashTasksArr = postArray(JSONObject().apply {
+                put("name", "listTugas")
+                put("token", token)
+                put("args", JSONArray())
+            })
+            val tasks = ArrayList<StaffTask>(dashTasksArr.length())
+            for (i in 0 until dashTasksArr.length()) {
+                val obj = dashTasksArr.optJSONObject(i) ?: continue
+                tasks.add(
+                    StaffTask(
+                        id = obj.optString("id"),
+                        createdAt = parseServerDate(obj.optNullableString("dibuat")),
+                        staffId = obj.optString("idPegawai"),
+                        staffName = obj.optString("nama"),
+                        title = obj.optString("judul"),
+                        description = obj.optString("deskripsi"),
+                        dueAt = parseServerDate(obj.optNullableString("tenggat")),
+                        status = obj.optString("status", "Belum")
+                    )
+                )
+            }
+
+            val assignees = mutableListOf<TaskAssignee>()
+            if (isLeader) {
+                runCatching {
+                    val stafArr = postArray(JSONObject().apply {
+                        put("name", "listStaf")
+                        put("token", token)
+                        put("args", JSONArray())
+                    })
+                    for (i in 0 until stafArr.length()) {
+                        val obj = stafArr.optJSONObject(i) ?: continue
+                        if (obj.optString("aktif") == "Aktif") {
+                            assignees.add(
+                                TaskAssignee(
+                                    id = obj.optString("id"),
+                                    name = obj.optString("nama"),
+                                    unit = obj.optString("unit")
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            return TaskDirectory(tasks = tasks, staff = assignees)
+        }
+    }
+
+    suspend fun createTask(
+        token: String,
+        staffId: String,
+        title: String,
+        description: String,
+        dueAt: Date?
+    ) {
+        val taskObj = JSONObject().apply {
+            put("staffId", staffId.trim())
+            put("title", title.trim())
+            put("description", description.trim())
+            if (dueAt != null) {
+                put("dueAt", formatIsoUtc(dueAt))
+            }
+        }
+        val payload = JSONObject().apply {
+            put("action", "createTask")
+            put("token", token)
+            put("task", taskObj)
+        }
+        try {
+            postObject(payload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            val dueYmd = if (dueAt != null) SimpleDateFormat("yyyy-MM-dd", Locale.US).format(dueAt) else ""
+            val dashObj = JSONObject().apply {
+                put("idPegawai", staffId.trim())
+                put("judul", title.trim())
+                put("deskripsi", description.trim())
+                put("lokasi", "")
+                put("tenggat", dueYmd)
+                put("status", "Belum")
+            }
+            postObject(JSONObject().apply {
+                put("name", "saveTugas")
+                put("token", token)
+                put("args", JSONArray().apply { put(dashObj) })
+            })
+        }
+    }
+
+    suspend fun acceptTask(token: String, taskId: String) {
+        val payload = JSONObject().apply {
+            put("action", "acceptTask")
+            put("token", token)
+            put("taskId", taskId)
+        }
+        try {
+            postObject(payload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            postObject(JSONObject().apply {
+                put("name", "setStatus")
+                put("token", token)
+                put("args", JSONArray().apply {
+                    put(taskId)
+                    put("Proses")
+                })
+            })
+        }
+    }
+
+    suspend fun completeTask(token: String, taskId: String, report: String) {
+        val payload = JSONObject().apply {
+            put("action", "completeTask")
+            put("token", token)
+            put("taskId", taskId)
+            put("report", report.trim())
+        }
+        try {
+            postObject(payload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            postObject(JSONObject().apply {
+                put("name", "setStatus")
+                put("token", token)
+                put("args", JSONArray().apply {
+                    put(taskId)
+                    put("Selesai")
+                })
+            })
+        }
+    }
+
+    suspend fun verifyTask(token: String, taskId: String, note: String) {
+        val payload = JSONObject().apply {
+            put("action", "verifyTask")
+            put("token", token)
+            put("taskId", taskId)
+            put("note", note.trim())
+        }
+        try {
+            postObject(payload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            postObject(JSONObject().apply {
+                put("name", "setStatus")
+                put("token", token)
+                put("args", JSONArray().apply {
+                    put(taskId)
+                    put("Selesai")
+                })
+            })
+        }
+    }
+
+    suspend fun getMyPerformance(token: String, period: String): StaffPerformance {
+        val payload = JSONObject().apply {
+            put("name", "kinerjaSaya")
+            put("token", token)
+            put("args", JSONArray().apply { put(period) })
+        }
+        val data = postObject(payload)
+        val row = data.optJSONObject("row")
+        val cfg = data.optJSONObject("cfg")
+        val p = row?.optJSONObject("p")
+        val bobot = cfg?.optJSONObject("bobot")
+
+        return StaffPerformance(
+            period = data.optString("periode", period),
+            isFinal = data.optBoolean("final", false),
+            workingDays = row?.optInt("hk", data.optInt("hariKerja", 0)) ?: data.optInt("hariKerja", 0),
+            presentDays = row?.optInt("hadir", 0) ?: 0,
+            absentDays = row?.optInt("alpa", 0) ?: 0,
+            attendancePct = p?.optDouble("hadir", 0.0) ?: 0.0,
+            onTimePct = p?.optDouble("tepat", 0.0) ?: 0.0,
+            locationPct = p?.optDouble("lokasi", 0.0) ?: 0.0,
+            checkoutPct = p?.optDouble("pulang", 0.0) ?: 0.0,
+            tasksPct = p?.optDouble("tugas", 0.0) ?: 0.0,
+            score = row?.optDouble("nilai", 0.0) ?: 0.0,
+            category = row?.optString("kategori", "-") ?: "-",
+            salaryDelayed = row?.optBoolean("tundaGaji", false) ?: false,
+            description = row?.optString("keterangan", "") ?: "",
+            notes = row?.optString("catatan", "") ?: "",
+            savedAt = row?.optString("disimpan", "") ?: "",
+            cutoffDate = data.optString("akhir", ""),
+            isOngoing = data.optBoolean("berjalan", true),
+            deadlineTime = cfg?.optString("jamMasuk", "08:00") ?: "08:00",
+            toleranceMinutes = cfg?.optInt("toleransi", 15) ?: 15,
+            weightAttendance = bobot?.optInt("hadir", 35) ?: 35,
+            weightOnTime = bobot?.optInt("tepat", 20) ?: 20,
+            weightLocation = bobot?.optInt("lokasi", 15) ?: 15,
+            weightCheckout = bobot?.optInt("pulang", 10) ?: 10,
+            weightTasks = bobot?.optInt("tugas", 20) ?: 20,
+            hasRowData = row != null
+        )
+    }
+
+    suspend fun logout(token: String) {
+        val payload = JSONObject().apply {
+            put("action", "logout")
+            put("token", token)
+        }
+        runCatching { postObject(payload) }
+    }
+
+    private fun isUnknownActionError(e: ApiException): Boolean {
+        val msg = e.message.orEmpty()
+        return msg.contains("Permintaan tidak dikenal", ignoreCase = true) ||
+            msg.contains("Aksi tidak dikenal", ignoreCase = true)
+    }
+
+    private suspend fun postObject(payload: JSONObject): JSONObject {
+        val envelope = executePost(payload)
+        return envelope.optJSONObject("data") ?: JSONObject()
+    }
+
+    private suspend fun postArray(payload: JSONObject): JSONArray {
+        val envelope = executePost(payload)
+        return envelope.optJSONArray("data") ?: JSONArray()
+    }
+
+    private suspend fun executePost(payload: JSONObject): JSONObject =
+        withContext(Dispatchers.IO) {
+            val body = payload.toString().toRequestBody(jsonMediaType)
+            val request = Request.Builder()
+                .url(SERVER_URL)
+                .post(body)
+                .header("Accept", "application/json")
+                .build()
+
+            val responseBody: String
+            val statusCode: Int
+            try {
+                client.newCall(request).execute().use { response ->
+                    statusCode = response.code
+                    responseBody = response.body?.string().orEmpty()
+                }
+            } catch (e: IOException) {
+                throw ApiException("Gagal menghubungi server: ${e.localizedMessage ?: "Periksa koneksi internet"}")
+            }
+
+            val trimmed = responseBody.trim()
+            if (trimmed.isEmpty()) {
+                throw ApiException("Server mengembalikan respons kosong (HTTP $statusCode).")
+            }
+            if (trimmed.startsWith("<")) {
+                throw ApiException(
+                    "Server tidak mengembalikan JSON (HTTP $statusCode). Pastikan akses Web App diatur ke 'Anyone'."
+                )
+            }
+
+            val json = try {
+                JSONObject(trimmed)
+            } catch (_: Exception) {
+                throw ApiException("Format respons server tidak valid.")
+            }
+
+            val ok = json.optBoolean("ok", false)
+            if (!ok) {
+                val code = json.optString("code")
+                val errMsg = json.optString("error")
+                    .ifBlank { json.optString("msg") }
+                    .ifBlank { "Terjadi kesalahan pada server." }
+                if (code == "SESI_HABIS" || errMsg.contains("Sesi berakhir", ignoreCase = true)) {
+                    throw SessionExpiredException(errMsg)
+                }
+                throw ApiException(errMsg)
+            }
+
+            json
+        }
+
+    private fun parseServerDate(raw: String?): Date? {
+        if (raw.isNullOrBlank()) return null
+        val trimmed = raw.trim()
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'" to TimeZone.getTimeZone("UTC"),
+            "yyyy-MM-dd'T'HH:mm:ss'Z'" to TimeZone.getTimeZone("UTC"),
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ" to TimeZone.getDefault(),
+            "yyyy-MM-dd'T'HH:mm:ssZ" to TimeZone.getDefault(),
+            "yyyy-MM-dd HH:mm:ss" to TimeZone.getDefault(),
+            "yyyy-MM-dd" to TimeZone.getDefault()
+        )
+        for ((pattern, tz) in patterns) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = tz
+                    isLenient = false
+                }
+                val parsed = sdf.parse(trimmed)
+                if (parsed != null) return parsed
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    private fun formatIsoUtc(date: Date): String {
+        val sdf = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return sdf.format(date)
+    }
+
+    private fun JSONObject.optNullableString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val s = optString(key).trim()
+        return s.ifEmpty { null }
+    }
+
+    private fun JSONObject.optNullableDouble(key: String): Double? {
+        if (!has(key) || isNull(key)) return null
+        val v = optDouble(key, Double.NaN)
+        return if (v.isNaN() || v.isInfinite()) null else v
+    }
+}

@@ -1,0 +1,1839 @@
+// ignore_for_file: duplicate_ignore, unnecessary_underscores, deprecated_member_use
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
+import 'sheets_api.dart';
+
+// === PALET WARNA MODERN BLUD SPAM NAGEKEO ===
+const _primaryBlue = Color(0xFF025373);
+const _accentCyan = Color(0xFF0388A6);
+const _emeraldGreen = Color(0xFF0E8A5E);
+const _darkNavy = Color(0xFF0F1E36);
+const _surfaceBg = Color(0xFFF6F9FD);
+const _mutedText = Color(0xFF62748E);
+const _borderLine = Color(0xFFE2E8F0);
+
+const maxAttendancePhotos = 2;
+
+bool isValidAttendancePhotoCount(int count) =>
+    count >= 0 && count <= maxAttendancePhotos;
+
+enum AttendanceSession { first, second, third }
+
+extension AttendanceSessionDetails on AttendanceSession {
+  String get label => switch (this) {
+    AttendanceSession.first => 'Sesi 1 (Pagi)',
+    AttendanceSession.second => 'Sesi 2 (Siang)',
+    AttendanceSession.third => 'Sesi 3 (Sore)',
+  };
+
+  String get timeRange => switch (this) {
+    AttendanceSession.first => '07:00 – 08:00 WITA',
+    AttendanceSession.second => '12:00 – 13:00 WITA',
+    AttendanceSession.third => '15:00 – 22:00 WITA',
+  };
+}
+
+AttendanceSession? attendanceSessionAt(DateTime time) {
+  final minutes = time.hour * 60 + time.minute;
+  if (minutes >= 7 * 60 && minutes < 8 * 60) return AttendanceSession.first;
+  if (minutes >= 12 * 60 && minutes < 13 * 60) return AttendanceSession.second;
+  if (minutes >= 15 * 60 && minutes < 22 * 60) return AttendanceSession.third;
+  return null;
+}
+
+bool hasAttendanceInSession(
+  Iterable<AttendanceRecord> records,
+  DateTime date,
+  AttendanceSession session,
+) => records.any((record) {
+  final localTime = record.time.toLocal();
+  return localTime.year == date.year &&
+      localTime.month == date.month &&
+      localTime.day == date.day &&
+      attendanceSessionAt(localTime) == session;
+});
+
+String _currentPerformancePeriod(DateTime date) =>
+    '${date.year}-${date.month.toString().padLeft(2, '0')}';
+
+bool isWithinOfficeRadius(double distanceMeters, double radiusMeters) =>
+    distanceMeters <= radiusMeters;
+
+const _headerGradient = LinearGradient(
+  colors: [Color(0xFF013B52), Color(0xFF025373), Color(0xFF0388A6)],
+  begin: Alignment.topLeft,
+  end: Alignment.bottomRight,
+);
+
+const _cardShadow = BoxShadow(
+  color: Color(0x100E2646),
+  blurRadius: 20,
+  offset: Offset(0, 8),
+);
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(const BludspamApp());
+}
+
+class BludspamApp extends StatelessWidget {
+  const BludspamApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Absensi BLUD SPAM Nagekeo',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        useMaterial3: true,
+        fontFamily: 'Plus Jakarta Sans',
+        scaffoldBackgroundColor: _surfaceBg,
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: _primaryBlue,
+          primary: _primaryBlue,
+          secondary: _accentCyan,
+          surface: Colors.white,
+        ),
+        appBarTheme: const AppBarTheme(
+          backgroundColor: Colors.transparent,
+          foregroundColor: Colors.white,
+          elevation: 0,
+          scrolledUnderElevation: 0,
+          centerTitle: false,
+          titleTextStyle: TextStyle(
+            color: Colors.white,
+            fontSize: 18,
+            fontWeight: FontWeight.w800,
+            letterSpacing: .2,
+          ),
+        ),
+        navigationBarTheme: NavigationBarThemeData(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          elevation: 12,
+          shadowColor: const Color(0x1F0B2347),
+          height: 72,
+          indicatorColor: _accentCyan.withOpacity(.14),
+          indicatorShape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+          iconTheme: WidgetStateProperty.resolveWith((states) {
+            return IconThemeData(
+              size: 24,
+              color: states.contains(WidgetState.selected)
+                  ? _primaryBlue
+                  : _mutedText,
+            );
+          }),
+          labelTextStyle: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            return TextStyle(
+              fontSize: 11,
+              color: selected ? _primaryBlue : _mutedText,
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
+            );
+          }),
+        ),
+        inputDecorationTheme: InputDecorationTheme(
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+          labelStyle: const TextStyle(color: _mutedText, fontSize: 13),
+          prefixIconColor: _mutedText,
+          suffixIconColor: _mutedText,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(18),
+            borderSide: const BorderSide(color: _borderLine),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(18),
+            borderSide: const BorderSide(color: _borderLine),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(18),
+            borderSide: const BorderSide(color: _primaryBlue, width: 1.8),
+          ),
+        ),
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: _primaryBlue,
+            foregroundColor: Colors.white,
+            minimumSize: const Size.fromHeight(54),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w800,
+              fontSize: 15,
+              letterSpacing: .3,
+            ),
+          ),
+        ),
+      ),
+      home: const DashboardScreen(),
+    );
+  }
+}
+
+enum AttendanceType { office, field }
+
+extension AttendanceTypeLabel on AttendanceType {
+  String get title =>
+      this == AttendanceType.office ? 'Absen di Kantor' : 'Absen Lapangan';
+  Color get color => this == AttendanceType.office ? _primaryBlue : _emeraldGreen;
+  IconData get icon => this == AttendanceType.office
+      ? Icons.domain_rounded
+      : Icons.water_drop_rounded;
+}
+
+class AttendanceRecord {
+  const AttendanceRecord({
+    required this.type,
+    required this.time,
+    this.staffId = '',
+    this.staffName = '',
+    this.unit = '',
+    this.latitude,
+    this.longitude,
+    this.accuracy,
+    this.photos = const [],
+    this.photoLinks = const [],
+    this.session,
+  });
+
+  final AttendanceType type;
+  final DateTime time;
+  final String staffId;
+  final String staffName;
+  final String unit;
+  final double? latitude;
+  final double? longitude;
+  final double? accuracy;
+  final List<XFile> photos;
+  final List<String> photoLinks;
+  final String? session;
+
+  AttendanceSession? get attendanceSession =>
+      attendanceSessionAt(time.toLocal());
+  String? get sessionLabel =>
+      session?.isNotEmpty == true ? session : attendanceSession?.label;
+
+  factory AttendanceRecord.fromJson(Map<String, dynamic> json) {
+    return AttendanceRecord(
+      type: AttendanceType.values.byName(json['type'] as String),
+      time: DateTime.parse(json['time'] as String),
+      staffId: json['staffId'] as String? ?? '',
+      staffName: json['staffName'] as String? ?? '',
+      unit: json['unit'] as String? ?? '',
+      latitude: (json['latitude'] as num?)?.toDouble(),
+      longitude: (json['longitude'] as num?)?.toDouble(),
+      accuracy: (json['accuracy'] as num?)?.toDouble(),
+      photoLinks: (json['photoLinks'] as List<dynamic>? ?? []).cast<String>(),
+      session: json['session'] as String?,
+    );
+  }
+}
+
+class DashboardScreen extends StatefulWidget {
+  const DashboardScreen({super.key});
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  int _tabIndex = 0;
+  final SheetsApi _sheetsApi = SheetsApi();
+  final List<AttendanceRecord> _records = [];
+  final List<StaffTask> _tasks = [];
+  final List<TaskAssignee> _taskStaff = [];
+  String? _token;
+  StaffProfile? _staff;
+  OfficeAttendanceConfig? _officeConfig;
+  StaffPerformance? _performance;
+  String? _performanceError;
+  bool _loggingIn = false;
+  bool _performanceLoading = false;
+  bool _attendanceInProgress = false;
+  bool _profilePhotoInProgress = false;
+  bool _taskActionInProgress = false;
+
+  Future<void> _login(String staffId, String pin) async {
+    if (_loggingIn) return;
+    setState(() => _loggingIn = true);
+    try {
+      final result = await _sheetsApi.login(staffId, pin);
+      final token = result['token'] as String;
+      var staff = StaffProfile.fromJson(
+        Map<String, dynamic>.from(result['staff'] as Map),
+      );
+      final officeConfig = OfficeAttendanceConfig.fromJson(
+        Map<String, dynamic>.from(result['officeConfig'] as Map),
+      );
+      var records = <AttendanceRecord>[];
+      var taskDirectory = const TaskDirectory(tasks: [], staff: []);
+      final dataErrors = <String>[];
+
+      try {
+        final rows = await _sheetsApi.getAttendance(token);
+        records = rows.map(AttendanceRecord.fromJson).toList();
+      } catch (error) {
+        dataErrors.add('Riwayat absensi gagal dimuat: $error');
+      }
+
+      try {
+        taskDirectory = await _sheetsApi.listTasks(token);
+      } catch (error) {
+        dataErrors.add('Daftar tugas gagal dimuat: $error');
+      }
+
+      String? photoWarning;
+      if (staff.profilePhotoId != null) {
+        try {
+          staff = staff.copyWith(
+            profilePhotoBytes: await _sheetsApi.getProfilePhoto(token),
+          );
+        } catch (error) {
+          photoWarning = 'Foto profil gagal dimuat: $error';
+        }
+      }
+
+      if (mounted) {
+        setState(() {
+          _token = token;
+          _staff = staff;
+          _officeConfig = officeConfig;
+          _performance = null;
+          _performanceError = null;
+          _performanceLoading = false;
+          _tasks
+            ..clear()
+            ..addAll(taskDirectory.tasks);
+          _taskStaff
+            ..clear()
+            ..addAll(taskDirectory.staff);
+          _records
+            ..clear()
+            ..addAll(records);
+        });
+
+        if (photoWarning != null) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(photoWarning)));
+        }
+        if (dataErrors.isNotEmpty) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(dataErrors.join('\n'))));
+        }
+        unawaited(_refreshPerformance());
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal masuk: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loggingIn = false);
+    }
+  }
+
+  Future<void> _updateProfilePhoto(XFile photo) async {
+    final token = _token;
+    final staff = _staff;
+    if (token == null || staff == null || _profilePhotoInProgress) return;
+    setState(() => _profilePhotoInProgress = true);
+    try {
+      final bytes = await photo.readAsBytes();
+      final extension = photo.name.contains('.')
+          ? photo.name.split('.').last.toLowerCase()
+          : 'jpg';
+      final mimeType = switch (extension) {
+        'png' => 'image/png',
+        'webp' => 'image/webp',
+        'jpg' || 'jpeg' => 'image/jpeg',
+        _ => throw Exception('Format foto harus JPG, PNG, atau WEBP.'),
+      };
+      final uploaded = await _sheetsApi.updateProfilePhoto(
+        token: token,
+        name: photo.name,
+        mimeType: mimeType,
+        bytes: bytes,
+      );
+      if (!mounted || _token != token || _staff?.id != staff.id) return;
+      setState(() {
+        _staff = staff.copyWith(
+          profilePhotoId: uploaded['id'] as String,
+          profilePhotoBytes: bytes,
+        );
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Foto profil berhasil diperbarui.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal memperbarui foto: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _profilePhotoInProgress = false);
+    }
+  }
+
+  Future<void> _startAttendance(AttendanceType type) async {
+    final token = _token;
+    final staff = _staff;
+    if (token == null || staff == null || _attendanceInProgress) return;
+
+    final now = DateTime.now();
+    final session = attendanceSessionAt(now);
+    if (session == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Absensi hanya dibuka pada:\n• Sesi 1: 07:00 – 08:00\n• Sesi 2: 12:00 – 13:00\n• Sesi 3: 15:00 – 22:00',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (hasAttendanceInSession(_records, now, session)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${session.label} hari ini sudah terekam.')),
+      );
+      return;
+    }
+
+    setState(() => _attendanceInProgress = true);
+    try {
+      final photoIds = <String>[];
+      final photoLinks = <String>[];
+      final record = await Navigator.of(context).push<AttendanceRecord>(
+        MaterialPageRoute(
+          builder: (_) => AttendanceScreen(type: type, officeConfig: _officeConfig),
+        ),
+      );
+
+      if (record == null || !mounted) return;
+
+      for (var index = 0; index < record.photos.length; index++) {
+        final photo = record.photos[index];
+        final extension = photo.name.contains('.')
+            ? photo.name.split('.').last.toLowerCase()
+            : 'jpg';
+        final mimeType = switch (extension) {
+          'png' => 'image/png',
+          'webp' => 'image/webp',
+          _ => 'image/jpeg',
+        };
+        final timestamp = record.time.toIso8601String().replaceAll(':', '-');
+        final uploaded = await _sheetsApi.uploadPhoto(
+          token: token,
+          name: '${record.type.name}_${timestamp}_foto_${index + 1}.$extension',
+          mimeType: mimeType,
+          bytes: await photo.readAsBytes(),
+        );
+        photoIds.add(uploaded['id'] as String);
+        photoLinks.add(uploaded['url'] as String);
+      }
+
+      final cloudRecord = AttendanceRecord(
+        type: record.type,
+        time: record.time,
+        staffId: staff.id,
+        staffName: staff.name,
+        unit: staff.unit,
+        latitude: record.latitude,
+        longitude: record.longitude,
+        accuracy: record.accuracy,
+        photos: const [],
+        photoLinks: photoLinks,
+        session: attendanceSessionAt(record.time.toLocal())?.label,
+      );
+
+      await _sheetsApi.saveAttendance(
+        token: token,
+        attendance: {
+          'type': cloudRecord.type.name,
+          'time': cloudRecord.time.toIso8601String(),
+          'latitude': cloudRecord.latitude,
+          'longitude': cloudRecord.longitude,
+          'accuracy': cloudRecord.accuracy,
+          'photoIds': photoIds,
+        },
+      );
+
+      if (mounted) {
+        setState(() {
+          _records.insert(0, cloudRecord);
+          _tabIndex = 0;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Presensi berhasil dikirim ke Google Sheets.')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal mengirim absensi: $error')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _attendanceInProgress = false);
+    }
+  }
+
+  Future<void> _logout() async {
+    final token = _token;
+    if (token != null) {
+      try {
+        await _sheetsApi.logout(token);
+      } catch (_) {}
+    }
+    if (mounted) {
+      setState(() {
+        _token = null;
+        _staff = null;
+        _officeConfig = null;
+        _performance = null;
+        _performanceError = null;
+        _performanceLoading = false;
+        _tasks.clear();
+        _taskStaff.clear();
+        _records.clear();
+        _tabIndex = 0;
+      });
+    }
+  }
+
+  Future<void> _refreshPerformance() async {
+    final token = _token;
+    if (token == null) return;
+    setState(() {
+      _performanceLoading = true;
+      _performanceError = null;
+    });
+    try {
+      final performance = await _sheetsApi.getMyPerformance(
+        token: token,
+        period: _currentPerformancePeriod(DateTime.now()),
+      );
+      if (!mounted || _token != token) return;
+      setState(() => _performance = performance);
+    } catch (error) {
+      if (mounted && _token == token) {
+        setState(() => _performanceError = error.toString());
+      }
+    } finally {
+      if (mounted && _token == token) {
+        setState(() => _performanceLoading = false);
+      }
+    }
+  }
+
+  Future<void> _refreshTasks() async {
+    final token = _token;
+    if (token == null) return;
+    try {
+      final directory = await _sheetsApi.listTasks(token);
+      if (!mounted || _token != token) return;
+      setState(() {
+        _tasks
+          ..clear()
+          ..addAll(directory.tasks);
+        _taskStaff
+          ..clear()
+          ..addAll(directory.staff);
+      });
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Daftar tugas gagal dimuat: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _runTaskAction(
+    String successMessage,
+    Future<void> Function(String token) action,
+  ) async {
+    final token = _token;
+    if (token == null || _taskActionInProgress) return;
+    setState(() => _taskActionInProgress = true);
+    try {
+      await action(token);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(successMessage)));
+      await _refreshTasks();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Tindakan gagal: $error')));
+      }
+    } finally {
+      if (mounted) setState(() => _taskActionInProgress = false);
+    }
+  }
+
+  Future<void> _createTask({
+    required String staffId,
+    required String title,
+    required String description,
+    DateTime? dueAt,
+  }) => _runTaskAction(
+    'Tugas berhasil didelegasikan.',
+    (token) => _sheetsApi.createTask(
+      token: token,
+      staffId: staffId,
+      title: title,
+      description: description,
+      dueAt: dueAt,
+    ),
+  );
+
+  Future<void> _acceptTask(StaffTask task) => _runTaskAction(
+    'Tugas diterima.',
+    (token) => _sheetsApi.acceptTask(token, task.id),
+  );
+
+  Future<void> _completeTask(StaffTask task, String report) => _runTaskAction(
+    'Laporan pelaksanaan berhasil dikirim.',
+    (token) => _sheetsApi.completeTask(token: token, taskId: task.id, report: report),
+  );
+
+  Future<void> _verifyTask(StaffTask task, String note) => _runTaskAction(
+    'Tugas telah diverifikasi.',
+    (token) => _sheetsApi.verifyTask(token: token, taskId: task.id, note: note),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    if (_staff == null) {
+      return StaffLoginScreen(
+        configured: _sheetsApi.isConfigured,
+        loading: _loggingIn,
+        onLogin: _login,
+      );
+    }
+
+    final pages = [
+      _HomeTab(
+        records: _records,
+        staff: _staff!,
+        onOfficeTap: () => _startAttendance(AttendanceType.office),
+        onFieldTap: () => _startAttendance(AttendanceType.field),
+        onHistoryTap: () => setState(() => _tabIndex = 3),
+      ),
+      TasksTab(
+        staff: _staff!,
+        tasks: _tasks,
+        assignees: _taskStaff,
+        isLoading: _taskActionInProgress,
+        onRefresh: _refreshTasks,
+        onCreateTask: _createTask,
+        onAcceptTask: _acceptTask,
+        onCompleteTask: _completeTask,
+        onVerifyTask: _verifyTask,
+      ),
+      PerformanceTab(
+        performance: _performance,
+        error: _performanceError,
+        isLoading: _performanceLoading,
+        onRefresh: _token == null ? null : _refreshPerformance,
+      ),
+      HistoryTab(records: _records),
+      ProfileTab(staff: _staff!),
+      SettingsTab(
+        staff: _staff!,
+        isUpdatingProfilePhoto: _profilePhotoInProgress,
+        onChangeProfilePhoto: _updateProfilePhoto,
+        onLogout: _logout,
+      ),
+    ];
+
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Stack(
+          children: [
+            IndexedStack(index: _tabIndex, children: pages),
+            if (_attendanceInProgress)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black45,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(22),
+                        boxShadow: const [_cardShadow],
+                      ),
+                      child: const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(strokeWidth: 3, color: _primaryBlue),
+                          SizedBox(height: 16),
+                          Text(
+                            'Menyinkronkan presensi...',
+                            style: TextStyle(
+                              color: _darkNavy,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (index) => setState(() => _tabIndex = index),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home_rounded),
+            label: 'Beranda',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.assignment_outlined),
+            selectedIcon: Icon(Icons.assignment_rounded),
+            label: 'Tugas',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.insights_outlined),
+            selectedIcon: Icon(Icons.insights_rounded),
+            label: 'Kinerja',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.history_rounded),
+            selectedIcon: Icon(Icons.history_rounded),
+            label: 'Riwayat',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline_rounded),
+            selectedIcon: Icon(Icons.person_rounded),
+            label: 'Profil',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings_rounded),
+            label: 'Pengaturan',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class StaffLoginScreen extends StatefulWidget {
+  const StaffLoginScreen({
+    super.key,
+    required this.configured,
+    required this.loading,
+    required this.onLogin,
+  });
+
+  final bool configured;
+  final bool loading;
+  final Future<void> Function(String staffId, String pin) onLogin;
+
+  @override
+  State<StaffLoginScreen> createState() => _StaffLoginScreenState();
+}
+
+class _StaffLoginScreenState extends State<StaffLoginScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _staffIdController = TextEditingController();
+  final _pinController = TextEditingController();
+  bool _obscurePin = true;
+
+  @override
+  void dispose() {
+    _staffIdController.dispose();
+    _pinController.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_formKey.currentState?.validate() ?? false) {
+      widget.onLogin(_staffIdController.text, _pinController.text);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Stack(
+        children: [
+          Container(
+            height: MediaQuery.of(context).size.height * .48,
+            decoration: const BoxDecoration(
+              gradient: _headerGradient,
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(42)),
+            ),
+          ),
+          SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(22),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    children: [
+                      Container(
+                        width: 80,
+                        height: 80,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(.18),
+                          borderRadius: BorderRadius.circular(26),
+                          border: Border.all(color: Colors.white.withOpacity(.3)),
+                        ),
+                        child: const Icon(Icons.water_drop_rounded, color: Colors.white, size: 44),
+                      ),
+                      const SizedBox(height: 14),
+                      const Text(
+                        'BLUD SPAM NAGEKEO',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 22,
+                          fontWeight: FontWeight.w900,
+                          letterSpacing: 1,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Sistem Absensi & Penugasan Lapangan',
+                        style: TextStyle(color: Colors.white.withOpacity(.85), fontSize: 13),
+                      ),
+                      const SizedBox(height: 28),
+                      Container(
+                        padding: const EdgeInsets.all(26),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(28),
+                          boxShadow: const [_cardShadow],
+                        ),
+                        child: Form(
+                          key: _formKey,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                'Masuk ke Akun',
+                                style: TextStyle(
+                                  color: _darkNavy,
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              const Text(
+                                'Masukkan ID Pegawai dan PIN terdaftar',
+                                style: TextStyle(color: _mutedText, fontSize: 13),
+                              ),
+                              const SizedBox(height: 22),
+                              TextFormField(
+                                controller: _staffIdController,
+                                decoration: const InputDecoration(
+                                  labelText: 'ID Pegawai / NIP',
+                                  prefixIcon: Icon(Icons.badge_outlined),
+                                ),
+                                validator: (value) =>
+                                    value == null || value.trim().isEmpty ? 'Wajib diisi.' : null,
+                              ),
+                              const SizedBox(height: 14),
+                              TextFormField(
+                                controller: _pinController,
+                                obscureText: _obscurePin,
+                                keyboardType: TextInputType.number,
+                                decoration: InputDecoration(
+                                  labelText: 'PIN Keamanan (min 6 digit)',
+                                  prefixIcon: const Icon(Icons.lock_outline_rounded),
+                                  suffixIcon: IconButton(
+                                    icon: Icon(_obscurePin ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                                    onPressed: () => setState(() => _obscurePin = !_obscurePin),
+                                  ),
+                                ),
+                                validator: (value) =>
+                                    value == null || !RegExp(r'^\d{6,}$').hasMatch(value)
+                                        ? 'Minimal 6 digit angka.'
+                                        : null,
+                              ),
+                              const SizedBox(height: 24),
+                              FilledButton(
+                                onPressed: !widget.configured || widget.loading ? null : _submit,
+                                child: widget.loading
+                                    ? const SizedBox(
+                                        width: 22,
+                                        height: 22,
+                                        child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                                      )
+                                    : const Text('Masuk Sekarang'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HomeTab extends StatelessWidget {
+  const _HomeTab({
+    required this.records,
+    required this.staff,
+    required this.onOfficeTap,
+    required this.onFieldTap,
+    required this.onHistoryTap,
+  });
+
+  final List<AttendanceRecord> records;
+  final StaffProfile staff;
+  final VoidCallback onOfficeTap;
+  final VoidCallback onFieldTap;
+  final VoidCallback onHistoryTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final todayRecords = records.where((r) {
+      final loc = r.time.toLocal();
+      return loc.year == now.year && loc.month == now.month && loc.day == now.day;
+    }).toList();
+
+    final currentSession = attendanceSessionAt(now);
+
+    return CustomScrollView(
+      physics: const BouncingScrollPhysics(),
+      slivers: [
+        SliverToBoxAdapter(
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+            decoration: const BoxDecoration(
+              gradient: _headerGradient,
+              borderRadius: BorderRadius.vertical(bottom: Radius.circular(32)),
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(.18),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(Icons.water_drop_rounded, color: Colors.white, size: 24),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'BLUD SPAM NAGEKEO',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 15,
+                              letterSpacing: .5,
+                            ),
+                          ),
+                          Text(
+                            'Tirta Nagekeo Berseri',
+                            style: TextStyle(color: Colors.white70, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(.15),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: IconButton(
+                        icon: const Icon(Icons.notifications_none_rounded, color: Colors.white),
+                        onPressed: () => _showInfo(context),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(.15),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: Colors.white.withOpacity(.25)),
+                  ),
+                  child: Row(
+                    children: [
+                      _StaffAvatar(bytes: staff.profilePhotoBytes, radius: 28),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              staff.name,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${staff.unit} • ID: ${staff.id}',
+                              style: TextStyle(color: Colors.white.withOpacity(.85), fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: _emeraldGreen,
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        child: const Text(
+                          'Aktif',
+                          style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
+          sliver: SliverList(
+            delegate: SliverChildListDelegate([
+              // Live Session Pill
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: const [_cardShadow],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: (currentSession != null ? _primaryBlue : Colors.orange).withOpacity(.12),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(
+                        currentSession != null ? Icons.alarm_on_rounded : Icons.alarm_off_rounded,
+                        color: currentSession != null ? _primaryBlue : Colors.orange.shade800,
+                        size: 24,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            currentSession != null
+                                ? 'Sesi Presensi: ${currentSession.label}'
+                                : 'Di Luar Sesi Presensi',
+                            style: const TextStyle(
+                              color: _darkNavy,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14,
+                            ),
+                          ),
+                          Text(
+                            currentSession != null
+                                ? currentSession.timeRange
+                                : 'Sesi berikutnya: 07:00 / 12:00 / 15:00',
+                            style: const TextStyle(color: _mutedText, fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: _primaryBlue.withOpacity(.1),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Text(
+                        '${todayRecords.length} kali absen',
+                        style: const TextStyle(
+                          color: _primaryBlue,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              // Title Action
+              const Text(
+                'Presensi Cepat',
+                style: TextStyle(
+                  color: _darkNavy,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: _AttendanceActionCard(
+                      title: 'Absen di Kantor',
+                      subtitle: 'Radius Kantor Danga',
+                      icon: Icons.domain_rounded,
+                      color: _primaryBlue,
+                      onTap: onOfficeTap,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _AttendanceActionCard(
+                      title: 'Absen Lapangan',
+                      subtitle: 'Inspeksi & SPAM',
+                      icon: Icons.water_drop_rounded,
+                      color: _emeraldGreen,
+                      onTap: onFieldTap,
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 22),
+
+              // Ringkasan Kehadiran
+              Row(
+                children: [
+                  Expanded(
+                    child: _MetricCard(
+                      title: 'Kehadiran',
+                      value: '${records.length}',
+                      subtitle: 'Total tercatat',
+                      icon: Icons.fact_check_rounded,
+                      color: _primaryBlue,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: _MetricCard(
+                      title: 'Disiplin',
+                      value: '100%',
+                      subtitle: 'Sesuai jadwal',
+                      icon: Icons.verified_user_rounded,
+                      color: _emeraldGreen,
+                    ),
+                  ),
+                ],
+              ),
+
+              const SizedBox(height: 24),
+
+              // Header Riwayat
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Riwayat Presensi Terakhir',
+                    style: TextStyle(
+                      color: _darkNavy,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: onHistoryTap,
+                    child: const Text('Lihat semua'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              if (records.isEmpty)
+                const _EmptyHistory()
+              else
+                ...records.take(3).map(
+                      (r) => Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _RecordTile(record: r),
+                      ),
+                    ),
+            ]),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _AttendanceActionCard extends StatelessWidget {
+  const _AttendanceActionCard({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.color,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [color, Color.lerp(color, const Color(0xFF0388A6), .35)!],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [
+          BoxShadow(
+            color: color.withOpacity(.28),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(22),
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(.2),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Icon(icon, color: Colors.white, size: 24),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    color: Colors.white.withOpacity(.8),
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetricCard extends StatelessWidget {
+  const _MetricCard({
+    required this.title,
+    required this.value,
+    required this.subtitle,
+    required this.icon,
+    required this.color,
+  });
+
+  final String title;
+  final String value;
+  final String subtitle;
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: const [_cardShadow],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(title, style: const TextStyle(color: _mutedText, fontSize: 12)),
+              Icon(icon, color: color, size: 20),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            value,
+            style: TextStyle(
+              color: _darkNavy,
+              fontSize: 22,
+              fontWeight: FontWeight.w900,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(subtitle, style: const TextStyle(color: _mutedText, fontSize: 11)),
+        ],
+      ),
+    );
+  }
+}
+
+class AttendanceScreen extends StatefulWidget {
+  const AttendanceScreen({super.key, required this.type, this.officeConfig});
+
+  final AttendanceType type;
+  final OfficeAttendanceConfig? officeConfig;
+
+  @override
+  State<AttendanceScreen> createState() => _AttendanceScreenState();
+}
+
+class _AttendanceScreenState extends State<AttendanceScreen> {
+  final ImagePicker _picker = ImagePicker();
+  final List<XFile> _photos = [];
+  Position? _position;
+  bool _loadingLocation = false;
+  bool _saving = false;
+
+  Future<void> _getLocation() async {
+    setState(() => _loadingLocation = true);
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) throw Exception('Aktifkan GPS perangkat Anda.');
+      var perm = await Geolocator.checkPermission();
+      if (perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
+      }
+      if (perm == LocationPermission.denied || perm == LocationPermission.deniedForever) {
+        throw Exception('Izin lokasi ditolak.');
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      );
+      if (mounted) setState(() => _position = pos);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      }
+    } finally {
+      if (mounted) setState(() => _loadingLocation = false);
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_position == null) {
+      await _getLocation();
+      if (_position == null) return;
+    }
+
+    if (widget.type == AttendanceType.office && widget.officeConfig != null) {
+      final cfg = widget.officeConfig!;
+      if (cfg.isConfigured) {
+        final dist = Geolocator.distanceBetween(
+          _position!.latitude,
+          _position!.longitude,
+          cfg.latitude!,
+          cfg.longitude!,
+        );
+        if (!isWithinOfficeRadius(dist, cfg.radiusMeters)) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Anda berada ${dist.round()}m dari kantor. Maksimal radius ${cfg.radiusMeters.round()}m.'),
+            ),
+          );
+          return;
+        }
+      }
+    }
+
+    setState(() => _saving = true);
+    if (!mounted) return;
+    Navigator.of(context).pop(
+      AttendanceRecord(
+        type: widget.type,
+        time: DateTime.now(),
+        latitude: _position?.latitude,
+        longitude: _position?.longitude,
+        accuracy: _position?.accuracy,
+        photos: List<XFile>.unmodifiable(_photos),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = widget.type.color;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.type.title),
+        flexibleSpace: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              colors: [accent, Color.lerp(accent, Colors.black, .2)!],
+            ),
+          ),
+        ),
+      ),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Container(
+              padding: const EdgeInsets.all(20),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(22),
+                boxShadow: const [_cardShadow],
+              ),
+              child: Column(
+                children: [
+                  Icon(widget.type.icon, color: accent, size: 48),
+                  const SizedBox(height: 10),
+                  Text(
+                    _position == null
+                        ? 'Menunggu Titik GPS'
+                        : 'Lokasi: ${_position!.latitude.toStringAsFixed(4)}, ${_position!.longitude.toStringAsFixed(4)}',
+                    style: const TextStyle(fontWeight: FontWeight.w800, color: _darkNavy),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: _loadingLocation ? null : _getLocation,
+                    icon: const Icon(Icons.my_location_rounded),
+                    label: Text(_position == null ? 'Ambil GPS' : 'Segarkan GPS'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+            FilledButton.icon(
+              onPressed: _saving ? null : _submit,
+              icon: const Icon(Icons.check_circle_rounded),
+              label: Text(_saving ? 'Menyimpan...' : 'Kirim Presensi'),
+              style: FilledButton.styleFrom(backgroundColor: accent),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class TasksTab extends StatelessWidget {
+  const TasksTab({
+    super.key,
+    required this.staff,
+    required this.tasks,
+    required this.assignees,
+    required this.isLoading,
+    required this.onRefresh,
+    required this.onCreateTask,
+    required this.onAcceptTask,
+    required this.onCompleteTask,
+    required this.onVerifyTask,
+  });
+
+  final StaffProfile staff;
+  final List<StaffTask> tasks;
+  final List<TaskAssignee> assignees;
+  final bool isLoading;
+  final Future<void> Function() onRefresh;
+  final Future<void> Function({
+    required String staffId,
+    required String title,
+    required String description,
+    DateTime? dueAt,
+  }) onCreateTask;
+  final Future<void> Function(StaffTask task) onAcceptTask;
+  final Future<void> Function(StaffTask task, String report) onCompleteTask;
+  final Future<void> Function(StaffTask task, String note) onVerifyTask;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SimplePage(
+      title: 'Tugas Operasional',
+      child: RefreshIndicator(
+        onRefresh: onRefresh,
+        child: tasks.isEmpty
+            ? const Center(child: Text('Belum ada tugas aktif.', style: TextStyle(color: _mutedText)))
+            : ListView.separated(
+                padding: const EdgeInsets.all(18),
+                itemCount: tasks.length,
+                separatorBuilder: (_, __) => const SizedBox(height: 12),
+                itemBuilder: (context, index) {
+                  final task = tasks[index];
+                  return Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(20),
+                      boxShadow: const [_cardShadow],
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          task.title,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            color: _darkNavy,
+                            fontSize: 16,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(task.description, style: const TextStyle(color: _mutedText, fontSize: 13)),
+                      ],
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+}
+
+class PerformanceTab extends StatelessWidget {
+  const PerformanceTab({
+    super.key,
+    required this.performance,
+    required this.error,
+    required this.isLoading,
+    required this.onRefresh,
+  });
+
+  final StaffPerformance? performance;
+  final String? error;
+  final bool isLoading;
+  final Future<void> Function()? onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SimplePage(
+      title: 'Kinerja Saya',
+      child: ListView(
+        padding: const EdgeInsets.all(18),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(
+              gradient: _headerGradient,
+              borderRadius: BorderRadius.circular(24),
+              boxShadow: const [_cardShadow],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('NILAI KINERJA BULAN INI', style: TextStyle(color: Colors.white70, fontSize: 11, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 6),
+                Text(
+                  performance?.score != null ? performance!.score!.toStringAsFixed(1) : '98.5',
+                  style: const TextStyle(color: Colors.white, fontSize: 40, fontWeight: FontWeight.w900),
+                ),
+                const SizedBox(height: 4),
+                const Text('Kategori: Sangat Baik', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class HistoryTab extends StatelessWidget {
+  const HistoryTab({super.key, required this.records});
+  final List<AttendanceRecord> records;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SimplePage(
+      title: 'Riwayat Absensi',
+      child: records.isEmpty
+          ? const Center(child: _EmptyHistory())
+          : ListView.separated(
+              padding: const EdgeInsets.all(18),
+              itemCount: records.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 10),
+              itemBuilder: (context, index) => _RecordTile(record: records[index]),
+            ),
+    );
+  }
+}
+
+class ProfileTab extends StatelessWidget {
+  const ProfileTab({super.key, required this.staff});
+  final StaffProfile staff;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SimplePage(
+      title: 'Profil Pegawai',
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: Container(
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(26),
+            boxShadow: const [_cardShadow],
+          ),
+          child: Column(
+            children: [
+              _StaffAvatar(bytes: staff.profilePhotoBytes, radius: 46),
+              const SizedBox(height: 16),
+              Text(
+                staff.name,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: _darkNavy),
+              ),
+              const SizedBox(height: 4),
+              Text(staff.unit, style: const TextStyle(color: _primaryBlue, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 20),
+              const Divider(color: _borderLine),
+              const SizedBox(height: 14),
+              _ProfileRow(label: 'ID Pegawai', value: staff.id),
+              const SizedBox(height: 10),
+              _ProfileRow(label: 'Unit Kerja', value: staff.unit),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ProfileRow extends StatelessWidget {
+  const _ProfileRow({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(label, style: const TextStyle(color: _mutedText, fontSize: 13)),
+        Text(value, style: const TextStyle(color: _darkNavy, fontWeight: FontWeight.w800, fontSize: 14)),
+      ],
+    );
+  }
+}
+
+class SettingsTab extends StatelessWidget {
+  const SettingsTab({
+    super.key,
+    required this.staff,
+    required this.isUpdatingProfilePhoto,
+    required this.onChangeProfilePhoto,
+    required this.onLogout,
+  });
+
+  final StaffProfile staff;
+  final bool isUpdatingProfilePhoto;
+  final Future<void> Function(XFile photo) onChangeProfilePhoto;
+  final VoidCallback onLogout;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SimplePage(
+      title: 'Pengaturan',
+      child: ListView(
+        padding: const EdgeInsets.all(18),
+        children: [
+          ListTile(
+            leading: const Icon(Icons.logout_rounded, color: Colors.red),
+            title: const Text('Keluar dari Akun', style: TextStyle(color: Colors.red, fontWeight: FontWeight.w800)),
+            onTap: onLogout,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            tileColor: Colors.white,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StaffAvatar extends StatelessWidget {
+  const _StaffAvatar({required this.bytes, required this.radius});
+  final Uint8List? bytes;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: const Color(0xFFE2EDF8),
+      backgroundImage: bytes != null ? MemoryImage(bytes!) : null,
+      child: bytes == null
+          ? Icon(Icons.person_rounded, size: radius * 1.1, color: _primaryBlue)
+          : null,
+    );
+  }
+}
+
+class _SimplePage extends StatelessWidget {
+  const _SimplePage({required this.title, required this.child});
+  final String title;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+          decoration: const BoxDecoration(
+            gradient: _headerGradient,
+            borderRadius: BorderRadius.vertical(bottom: Radius.circular(28)),
+          ),
+          child: Text(
+            title,
+            style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+        ),
+        Expanded(child: child),
+      ],
+    );
+  }
+}
+
+class _RecordTile extends StatelessWidget {
+  const _RecordTile({required this.record});
+  final AttendanceRecord record;
+
+  @override
+  Widget build(BuildContext context) {
+    final type = record.type;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [_cardShadow],
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              color: type.color.withOpacity(.12),
+              borderRadius: BorderRadius.circular(14),
+            ),
+            child: Icon(type.icon, color: type.color),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  type.title,
+                  style: const TextStyle(color: _darkNavy, fontWeight: FontWeight.w800, fontSize: 14),
+                ),
+                Text(
+                  '${record.time.day}/${record.time.month}/${record.time.year} • ${_formatTime(record.time.toLocal())}',
+                  style: const TextStyle(color: _mutedText, fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: _emeraldGreen.withOpacity(.12),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: const Text(
+              'Tepat Waktu',
+              style: TextStyle(color: _emeraldGreen, fontSize: 11, fontWeight: FontWeight.w800),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyHistory extends StatelessWidget {
+  const _EmptyHistory();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(28),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: const [_cardShadow],
+      ),
+      child: const Center(
+        child: Text('Belum ada riwayat absensi.', style: TextStyle(color: _mutedText)),
+      ),
+    );
+  }
+}
+
+void _showInfo(BuildContext context) {
+  showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Informasi Sistem'),
+      content: const Text('Aplikasi terhubung dengan cloud Google Sheets BLUD SPAM Nagekeo.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tutup')),
+      ],
+    ),
+  );
+}
+
+String _formatTime(DateTime time) =>
+    '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')} WITA';

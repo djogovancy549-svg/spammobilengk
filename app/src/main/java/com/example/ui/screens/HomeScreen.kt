@@ -1,0 +1,562 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.*
+import com.example.ui.components.DecorativeBannerSlider
+import com.example.ui.components.StaffAvatar
+import com.example.ui.theme.*
+import java.text.SimpleDateFormat
+import java.util.*
+
+@Composable
+fun HomeScreen(
+    records: List<AttendanceRecord>,
+    staff: StaffProfile,
+    banners: List<BannerSlide>,
+    performance: StaffPerformance?,
+    onOfficeTap: () -> Unit,
+    onFieldTap: () -> Unit,
+    onNavigateTab: (Int) -> Unit,
+    onOpenMenu: () -> Unit,
+    onManageBanners: () -> Unit,
+    onRefresh: () -> Unit,
+    onInfoTap: () -> Unit
+) {
+    val now = Date()
+    val calendar = Calendar.getInstance().apply { time = now }
+    val currentSession = AttendanceSession.at(calendar.get(Calendar.HOUR_OF_DAY), calendar.get(Calendar.MINUTE))
+
+    val todayRecords = records.filter {
+        val c = Calendar.getInstance().apply { time = it.time }
+        c.get(Calendar.YEAR) == calendar.get(Calendar.YEAR) &&
+                c.get(Calendar.DAY_OF_YEAR) == calendar.get(Calendar.DAY_OF_YEAR)
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(SurfaceBg)
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.linearGradient(
+                            colors = listOf(HeaderGradientStart, HeaderGradientMid, HeaderGradientEnd)
+                        ),
+                        shape = RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp)
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+            ) {
+                Column {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.WaterDrop, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "BLUD SPAM NAGEKEO",
+                                style = TextStyle(color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, letterSpacing = 0.5.sp)
+                            )
+                            Text(
+                                text = "Tirta Nagekeo Berseri",
+                                style = TextStyle(color = Color.White.copy(alpha = 0.75f), fontSize = 12.sp)
+                            )
+                        }
+                        IconButton(
+                            onClick = onRefresh,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(14.dp))
+                                .testTag("home_refresh_button")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Sinkronkan data", tint = Color.White)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = onInfoTap,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(14.dp))
+                                .testTag("info_button")
+                        ) {
+                            Icon(Icons.Outlined.NotificationsNone, contentDescription = "Informasi sistem", tint = Color.White)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Staff Profile Card (tap to edit profile) + Three-Line Menu Button beside Profile
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(22.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(22.dp))
+                            .padding(start = 14.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onNavigateTab(4) }
+                                .padding(end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StaffAvatar(
+                                photoPath = staff.profilePhotoPath,
+                                size = 50.dp,
+                                iconSize = 30.dp,
+                                backgroundColor = Color.White.copy(alpha = 0.28f),
+                                iconTint = Color.White
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = staff.name,
+                                        style = TextStyle(color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = EmeraldGreen
+                                    ) {
+                                        Text(
+                                            text = "Aktif",
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                            style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Text(
+                                    text = "${staff.unit} • ID: ${staff.id}",
+                                    style = TextStyle(color = Color.White.copy(alpha = 0.85f), fontSize = 12.sp),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        IconButton(
+                            onClick = onOpenMenu,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.22f))
+                                .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(14.dp))
+                                .testTag("menu_drawer_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Menu,
+                                contentDescription = "Buka menu samping",
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Spacer(modifier = Modifier.height(16.dp))
+            Column(
+                modifier = Modifier.padding(horizontal = 20.dp)
+            ) {
+                // Decorative Auto-Slide Banner (up to 5 user-configurable images)
+                DecorativeBannerSlider(
+                    banners = banners,
+                    onManageClick = onManageBanners
+                )
+
+                Spacer(modifier = Modifier.height(18.dp))
+
+                // Live Session Card
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .background(
+                                    color = (if (currentSession != null) PrimaryBlue else Color(0xFFD97706)).copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(14.dp)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (currentSession != null) Icons.Rounded.AlarmOn else Icons.Rounded.AlarmOff,
+                                contentDescription = null,
+                                tint = if (currentSession != null) PrimaryBlue else Color(0xFFD97706)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentSession?.label ?: "Di Luar Sesi Presensi",
+                                style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            )
+                            Text(
+                                text = currentSession?.timeRange ?: "Sesi berikutnya: 07:00 / 12:00 / 15:00",
+                                style = TextStyle(color = MutedText, fontSize = 12.sp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = PrimaryBlue.copy(alpha = 0.1f)
+                        ) {
+                            Text(
+                                text = "${todayRecords.size} kali absen",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = TextStyle(color = PrimaryBlue, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                // Grab-Style Flexbox Service Menu Grid
+                Text(
+                    text = "Menu Layanan SPAM",
+                    style = TextStyle(color = DarkNavy, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            GrabServiceItem(
+                                title = "Absen Kantor",
+                                icon = Icons.Rounded.Domain,
+                                color = PrimaryBlue,
+                                modifier = Modifier.weight(1f).testTag("grid_office_attendance"),
+                                onClick = onOfficeTap
+                            )
+                            GrabServiceItem(
+                                title = "Absen Lapangan",
+                                icon = Icons.Rounded.WaterDrop,
+                                color = EmeraldGreen,
+                                modifier = Modifier.weight(1f).testTag("grid_field_attendance"),
+                                onClick = onFieldTap
+                            )
+                            GrabServiceItem(
+                                title = "Tugas Staf",
+                                icon = Icons.Rounded.Assignment,
+                                color = Color(0xFFD97706),
+                                modifier = Modifier.weight(1f).testTag("grid_tasks"),
+                                onClick = { onNavigateTab(1) }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            GrabServiceItem(
+                                title = "Kinerja",
+                                icon = Icons.Rounded.Insights,
+                                color = Color(0xFF7C3AED),
+                                modifier = Modifier.weight(1f).testTag("grid_performance"),
+                                onClick = { onNavigateTab(2) }
+                            )
+                            GrabServiceItem(
+                                title = "Riwayat",
+                                icon = Icons.Rounded.History,
+                                color = AccentCyan,
+                                modifier = Modifier.weight(1f).testTag("grid_history"),
+                                onClick = { onNavigateTab(3) }
+                            )
+                            GrabServiceItem(
+                                title = "Profil Saya",
+                                icon = Icons.Rounded.Person,
+                                color = Color(0xFF3B82F6),
+                                modifier = Modifier.weight(1f).testTag("grid_profile"),
+                                onClick = { onNavigateTab(4) }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(22.dp))
+
+                // Summary Metrics
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    MetricCard(
+                        title = "Kehadiran",
+                        value = "${records.size}",
+                        subtitle = "Total tercatat",
+                        icon = Icons.Rounded.FactCheck,
+                        color = PrimaryBlue,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MetricCard(
+                        title = "Kinerja",
+                        value = if (performance != null && performance.hasRowData) {
+                            String.format(Locale.US, "%.1f", performance.score)
+                        } else {
+                            "—"
+                        },
+                        subtitle = if (performance != null && performance.hasRowData) {
+                            "Kategori ${performance.category}"
+                        } else {
+                            "Bulan berjalan"
+                        },
+                        icon = Icons.Rounded.VerifiedUser,
+                        color = EmeraldGreen,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Riwayat Presensi Terakhir",
+                        style = TextStyle(color = DarkNavy, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    )
+                    TextButton(onClick = { onNavigateTab(3) }) {
+                        Text("Lihat semua", color = PrimaryBlue)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                if (records.isEmpty()) {
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("Belum ada riwayat absensi hari ini.", style = TextStyle(color = MutedText))
+                        }
+                    }
+                } else {
+                    records.take(3).forEach { record ->
+                        AttendanceRecordTile(record = record)
+                        Spacer(modifier = Modifier.height(10.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun GrabServiceItem(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .background(color.copy(alpha = 0.15f), RoundedCornerShape(20.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = color,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = title,
+            style = TextStyle(
+                color = DarkNavy,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            textAlign = TextAlign.Center,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun MetricCard(
+    title: String,
+    value: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(text = title, style = TextStyle(color = MutedText, fontSize = 12.sp))
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = value,
+                style = TextStyle(color = DarkNavy, fontSize = 22.sp, fontWeight = FontWeight.Black)
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, style = TextStyle(color = MutedText, fontSize = 11.sp))
+        }
+    }
+}
+
+@Composable
+fun AttendanceRecordTile(record: AttendanceRecord) {
+    val isOffice = record.type == AttendanceType.office
+    val color = if (isOffice) PrimaryBlue else EmeraldGreen
+    val icon = if (isOffice) Icons.Rounded.Domain else Icons.Rounded.WaterDrop
+    val formatter = SimpleDateFormat("dd/MM/yyyy • HH:mm", Locale("id", "ID"))
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .background(color.copy(alpha = 0.12f), RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = color)
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = record.type.title,
+                    style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                )
+                Text(
+                    text = if (!record.locationName.isNullOrBlank() && record.locationName != "-") {
+                        "${formatter.format(record.time)} • ${record.locationName}"
+                    } else {
+                        formatter.format(record.time)
+                    },
+                    style = TextStyle(color = MutedText, fontSize = 11.5.sp)
+                )
+            }
+            val statusLabel = when {
+                !record.locationStatus.isNullOrBlank() -> record.locationStatus
+                record.photoLinks.isNotEmpty() -> "${record.photoLinks.size} Foto Drive"
+                record.accuracy != null -> "±${record.accuracy.toInt()} m"
+                else -> "Tercatat"
+            }
+            val badgeColor = when (record.locationStatus) {
+                "Di Lokasi" -> EmeraldGreen
+                "Di Luar Area" -> Color(0xFFD97706)
+                else -> color
+            }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = badgeColor.copy(alpha = 0.12f)
+            ) {
+                Text(
+                    text = statusLabel,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    style = TextStyle(color = badgeColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                )
+            }
+        }
+    }
+}
