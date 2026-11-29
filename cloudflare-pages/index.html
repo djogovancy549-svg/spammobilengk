@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Unduh Aplikasi — BLUD SPAM Nagekeo</title>
+  <meta name="description" content="Halaman unduh resmi aplikasi Android Absensi, Penugasan Lapangan, dan Kinerja Pegawai BLUD SPAM Nagekeo (Tirta Nagekeo Berseri)." />
+  <style>
+    :root {
+      --primary: #0b5d8a;
+      --primary-dark: #073f60;
+      --accent: #1496b7;
+      --bg: #f1f6fa;
+      --card: #ffffff;
+      --text: #102a3c;
+      --muted: #5a7184;
+      --border: #dce7ef;
+      --success-bg: #e7f6ee;
+      --success-text: #156d3f;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: linear-gradient(180deg, #073f60 0%, #0b5d8a 240px, var(--bg) 240px);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px 16px 40px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 520px;
+      margin: 0 auto;
+    }
+
+    .header {
+      text-align: center;
+      color: #ffffff;
+      padding: 12px 8px 24px;
+    }
+
+    .logo-badge {
+      width: 72px;
+      height: 72px;
+      margin: 0 auto 14px;
+      border-radius: 20px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      backdrop-filter: blur(6px);
+    }
+
+    .logo-badge svg {
+      width: 38px;
+      height: 38px;
+      fill: #ffffff;
+    }
+
+    .header h1 {
+      font-size: 1.45rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .header p {
+      font-size: 0.92rem;
+      color: rgba(255, 255, 255, 0.88);
+      margin-top: 4px;
+    }
+
+    .card {
+      background: var(--card);
+      border-radius: 20px;
+      padding: 24px 20px;
+      box-shadow: 0 12px 30px rgba(7, 63, 96, 0.1);
+      border: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--success-bg);
+      color: var(--success-text);
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+
+    .card h2 {
+      font-size: 1.15rem;
+      margin-bottom: 6px;
+    }
+
+    .sub {
+      font-size: 0.92rem;
+      color: var(--muted);
+      margin-bottom: 18px;
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    .meta-item {
+      background: #f7fafc;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .meta-label {
+      font-size: 0.74rem;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .meta-value {
+      font-size: 0.92rem;
+      font-weight: 600;
+      margin-top: 2px;
+    }
+
+    .download-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      padding: 15px 20px;
+      border-radius: 14px;
+      background: linear-gradient(135deg, var(--primary), var(--accent));
+      color: #ffffff;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 1rem;
+      box-shadow: 0 8px 20px rgba(11, 93, 138, 0.25);
+      transition: transform 0.15s ease, opacity 0.15s ease;
+    }
+
+    .download-btn:active {
+      transform: scale(0.98);
+    }
+
+    .download-btn svg {
+      width: 22px;
+      height: 22px;
+      fill: currentColor;
+    }
+
+    .release-note {
+      margin-top: 10px;
+      text-align: center;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .feature-list, .step-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      margin-top: 12px;
+    }
+
+    .feature-list li, .step-list li {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      font-size: 0.92rem;
+      color: var(--text);
+    }
+
+    .badge-num {
+      flex-shrink: 0;
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      background: #e6f2f8;
+      color: var(--primary);
+      font-weight: 700;
+      font-size: 0.82rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+    }
+
+    .footer {
+      text-align: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 20px;
+    }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <header class="header">
+      <div class="logo-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z" />
+        </svg>
+      </div>
+      <h1>BLUD SPAM Nagekeo</h1>
+      <p>Tirta Nagekeo Berseri • Aplikasi Resmi Pegawai</p>
+    </header>
+
+    <section class="card">
+      <div class="pill">● Siap Diunduh (Android)</div>
+      <h2>Unduh Aplikasi Pegawai</h2>
+      <p class="sub">
+        Gunakan aplikasi ini untuk absensi 3 sesi harian berbasis GPS, unggah foto lapangan, penugasan staf, dan pemantauan kinerja bulanan.
+      </p>
+
+      <div class="meta-grid">
+        <div class="meta-item">
+          <div class="meta-label">Platform</div>
+          <div class="meta-value">Android 7.0+ (APK)</div>
+        </div>
+        <div class="meta-item">
+          <div class="meta-label">Versi</div>
+          <div class="meta-value" id="app-version">v1.0 Terbaru</div>
+        </div>
+      </div>
+
+      <a id="download-link" class="download-btn" href="./blud-spam-nagekeo.apk" download>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 20h14v-2H5v2zm7-18v11.17l3.59-3.58L17 11l-5 5-5-5 1.41-1.41L11 13.17V2h1z"/>
+        </svg>
+        <span>Download APK Sekarang</span>
+      </a>
+      <p class="release-note" id="release-status">File installer resmi: blud-spam-nagekeo.apk</p>
+    </section>
+
+    <section class="card">
+      <h2>Cara Instal di HP Android</h2>
+      <ol class="step-list">
+        <li>
+          <span class="badge-num">1</span>
+          <span>Ketuk tombol <strong>Download APK Sekarang</strong> di atas hingga proses unduhan selesai.</span>
+        </li>
+        <li>
+          <span class="badge-num">2</span>
+          <span>Buka file <strong>blud-spam-nagekeo.apk</strong> dari notifikasi atau folder <em>Download</em>.</span>
+        </li>
+        <li>
+          <span class="badge-num">3</span>
+          <span>Jika muncul peringatan keamanan, pilih <strong>Setelan → Izinkan dari sumber ini</strong>, lalu ketuk <strong>Instal</strong>.</span>
+        </li>
+        <li>
+          <span class="badge-num">4</span>
+          <span>Buka aplikasi, izinkan akses <strong>Lokasi (GPS)</strong>, lalu masuk dengan <strong>ID Pegawai</strong> dan <strong>PIN</strong> Anda.</span>
+        </li>
+      </ol>
+    </section>
+
+    <section class="card">
+      <h2>Fitur Utama</h2>
+      <ul class="feature-list">
+        <li>
+          <span class="badge-num">✓</span>
+          <span>Absensi 3 sesi (Pagi, Siang, Sore) dengan validasi koordinat kantor &amp; maksimal 2 foto dokumentasi.</span>
+        </li>
+        <li>
+          <span class="badge-num">✓</span>
+          <span>Terhubung langsung ke Google Sheets &amp; Dashboard Admin secara real-time.</span>
+        </li>
+        <li>
+          <span class="badge-num">✓</span>
+          <span>Daftar tugas lapangan, riwayat absensi, serta rekap nilai kinerja bulanan.</span>
+        </li>
+      </ul>
+    </section>
+
+    <footer class="footer">
+      © 2026 BLUD SPAM Kabupaten Nagekeo
+    </footer>
+  </main>
+
+  <script>
+    // Ganti GITHUB_USER dengan username GitHub Anda (contoh: "budi123")
+    // agar tombol otomatis mengarah ke file APK terbaru di GitHub Releases.
+    // Jika dikosongkan, tombol mengarah ke file "./blud-spam-nagekeo.apk" di folder ini.
+    const GITHUB_USER = "";
+    const GITHUB_REPO = "spammobilengk";
+    const APK_NAME = "blud-spam-nagekeo.apk";
+
+    (function () {
+      const linkEl = document.getElementById("download-link");
+      const versionEl = document.getElementById("app-version");
+      const statusEl = document.getElementById("release-status");
+
+      if (!GITHUB_USER.trim()) return;
+
+      const releaseDownloadUrl =
+        "https://github.com/" +
+        encodeURIComponent(GITHUB_USER.trim()) +
+        "/" +
+        encodeURIComponent(GITHUB_REPO) +
+        "/releases/latest/download/" +
+        APK_NAME;
+
+      linkEl.href = releaseDownloadUrl;
+      linkEl.removeAttribute("download");
+
+      fetch(
+        "https://api.github.com/repos/" +
+          encodeURIComponent(GITHUB_USER.trim()) +
+          "/" +
+          encodeURIComponent(GITHUB_REPO) +
+          "/releases/latest"
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (!data || !Array.isArray(data.assets)) return;
+          const asset = data.assets.find((a) => a.name === APK_NAME) || data.assets[0];
+          if (asset) {
+            linkEl.href = asset.browser_download_url;
+            const sizeMb = (asset.size / (1024 * 1024)).toFixed(1);
+            const updated = new Date(asset.updated_at).toLocaleDateString("id-ID", {
+              day: "numeric",
+              month: "short",
+              year: "numeric"
+            });
+            versionEl.textContent = sizeMb + " MB";
+            statusEl.textContent = "Pembaruan terakhir: " + updated;
+          }
+        })
+        .catch(() => {});
+    })();
+  </script>
+</body>
+</html>
