@@ -1,0 +1,17 @@
+{
+  "name": "BLUD SPAM Nagekeo",
+  "short_name": "SPAM Nagekeo",
+  "description": "Aplikasi Web Absensi, Penugasan Lapangan & Kinerja Pegawai BLUD SPAM Nagekeo",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f1f6fa",
+  "theme_color": "#0b5d8a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

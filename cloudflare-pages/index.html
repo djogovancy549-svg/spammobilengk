@@ -17,6 +17,9 @@
       --border: #dce7ef;
       --success-bg: #e7f6ee;
       --success-text: #156d3f;
+      --warn-bg: #fff8e6;
+      --warn-border: #f5d88c;
+      --warn-text: #7a5200;
     }
 
     * {
@@ -113,7 +116,7 @@
       display: grid;
       grid-template-columns: repeat(2, 1fr);
       gap: 10px;
-      margin-bottom: 20px;
+      margin-bottom: 18px;
     }
 
     .meta-item {
@@ -170,6 +173,16 @@
       color: var(--muted);
     }
 
+    .notice-box {
+      margin-top: 14px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      font-size: 0.84rem;
+    }
+
     .feature-list, .step-list {
       list-style: none;
       display: flex;
@@ -203,9 +216,15 @@
 
     .footer {
       text-align: center;
-      font-size: 0.8rem;
+      font-size: 0.82rem;
       color: var(--muted);
       margin-top: 20px;
+    }
+
+    .footer a {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
     }
   </style>
 </head>
@@ -222,7 +241,7 @@
     </header>
 
     <section class="card">
-      <div class="pill">● Siap Diunduh (Android)</div>
+      <div class="pill" id="status-pill">● Siap Diunduh (Android)</div>
       <h2>Unduh Aplikasi Pegawai</h2>
       <p class="sub">
         Gunakan aplikasi ini untuk absensi 3 sesi harian berbasis GPS, unggah foto lapangan, penugasan staf, dan pemantauan kinerja bulanan.
@@ -234,18 +253,22 @@
           <div class="meta-value">Android 7.0+ (APK)</div>
         </div>
         <div class="meta-item">
-          <div class="meta-label">Versi</div>
-          <div class="meta-value" id="app-version">v1.0 Terbaru</div>
+          <div class="meta-label">Ukuran / Versi</div>
+          <div class="meta-value" id="app-version">Versi Terbaru</div>
         </div>
       </div>
 
-      <a id="download-link" class="download-btn" href="./blud-spam-nagekeo.apk" download>
+      <a id="download-link" class="download-btn" href="https://github.com/djogovancy549-svg/spammobilengk/releases/latest/download/blud-spam-nagekeo.apk">
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M5 20h14v-2H5v2zm7-18v11.17l3.59-3.58L17 11l-5 5-5-5 1.41-1.41L11 13.17V2h1z"/>
         </svg>
-        <span>Download APK Sekarang</span>
+        <span id="download-btn-text">Download APK Sekarang</span>
       </a>
       <p class="release-note" id="release-status">File installer resmi: blud-spam-nagekeo.apk</p>
+
+      <div class="notice-box" id="whatsapp-tip" style="display: none;">
+        <strong>Dibuka dari WhatsApp / Media Sosial?</strong> Jika unduhan tidak dimulai otomatis, ketuk menu <strong>⋮</strong> di pojok kanan atas lalu pilih <strong>Buka di Chrome</strong>.
+      </div>
     </section>
 
     <section class="card">
@@ -253,19 +276,19 @@
       <ol class="step-list">
         <li>
           <span class="badge-num">1</span>
-          <span>Ketuk tombol <strong>Download APK Sekarang</strong> di atas hingga proses unduhan selesai.</span>
+          <span>Saat dibuka di HP, unduhan akan berjalan otomatis. Jika belum mulai, ketuk tombol <strong>Download APK Sekarang</strong> di atas.</span>
         </li>
         <li>
           <span class="badge-num">2</span>
-          <span>Buka file <strong>blud-spam-nagekeo.apk</strong> dari notifikasi atau folder <em>Download</em>.</span>
+          <span>Buka file <strong>blud-spam-nagekeo.apk</strong> dari notifikasi HP atau folder <em>Download</em>.</span>
         </li>
         <li>
           <span class="badge-num">3</span>
-          <span>Jika muncul peringatan keamanan, pilih <strong>Setelan → Izinkan dari sumber ini</strong>, lalu ketuk <strong>Instal</strong>.</span>
+          <span>Jika muncul konfirmasi keamanan Play Protect / sumber tidak dikenal, pilih <strong>Tetap instal</strong> atau aktifkan <strong>Izinkan dari sumber ini</strong>.</span>
         </li>
         <li>
           <span class="badge-num">4</span>
-          <span>Buka aplikasi, izinkan akses <strong>Lokasi (GPS)</strong>, lalu masuk dengan <strong>ID Pegawai</strong> dan <strong>PIN</strong> Anda.</span>
+          <span>Buka aplikasi, izinkan akses <strong>Lokasi (GPS)</strong> dan <strong>Kamera</strong>, lalu masuk dengan <strong>ID Pegawai</strong> dan <strong>PIN</strong> Anda.</span>
         </li>
       </ol>
     </section>
@@ -289,60 +312,97 @@
     </section>
 
     <footer class="footer">
-      © 2026 BLUD SPAM Kabupaten Nagekeo
+      © 2026 BLUD SPAM Kabupaten Nagekeo • <a href="./privacy.html">Kebijakan Privasi</a>
     </footer>
   </main>
 
   <script>
-    // Ganti GITHUB_USER dengan username GitHub Anda (contoh: "budi123")
-    // agar tombol otomatis mengarah ke file APK terbaru di GitHub Releases.
-    // Jika dikosongkan, tombol mengarah ke file "./blud-spam-nagekeo.apk" di folder ini.
+    // Jika aplikasi sudah rilis di Google Play Store / Internal App Sharing,
+    // tempel link Play Store ke PLAY_STORE_URL di bawah ini:
+    const PLAY_STORE_URL = "";
     const GITHUB_USER = "djogovancy549-svg";
     const GITHUB_REPO = "spammobilengk";
     const APK_NAME = "blud-spam-nagekeo.apk";
 
     (function () {
       const linkEl = document.getElementById("download-link");
+      const btnTextEl = document.getElementById("download-btn-text");
       const versionEl = document.getElementById("app-version");
       const statusEl = document.getElementById("release-status");
+      const pillEl = document.getElementById("status-pill");
+      const tipEl = document.getElementById("whatsapp-tip");
 
-      if (!GITHUB_USER.trim()) return;
+      const ua = navigator.userAgent || "";
+      const isAndroid = /Android/i.test(ua);
+      const isInAppBrowser = /WhatsApp|FBAN|FBAV|Instagram|Line/i.test(ua);
 
-      const releaseDownloadUrl =
+      if (isInAppBrowser) {
+        tipEl.style.display = "block";
+      }
+
+      if (PLAY_STORE_URL.trim()) {
+        linkEl.href = PLAY_STORE_URL.trim();
+        btnTextEl.textContent = "Buka di Google Play Store";
+        pillEl.textContent = "● Terverifikasi Google Play";
+        statusEl.textContent = "Unduh resmi melalui Google Play Store";
+        if (isAndroid && !isInAppBrowser) {
+          setTimeout(() => {
+            window.location.href = PLAY_STORE_URL.trim();
+          }, 800);
+        }
+        return;
+      }
+
+      const fallbackUrl =
         "https://github.com/" +
-        encodeURIComponent(GITHUB_USER.trim()) +
+        encodeURIComponent(GITHUB_USER) +
         "/" +
         encodeURIComponent(GITHUB_REPO) +
         "/releases/latest/download/" +
         APK_NAME;
 
-      linkEl.href = releaseDownloadUrl;
-      linkEl.removeAttribute("download");
+      linkEl.href = fallbackUrl;
+
+      let autoTriggered = false;
+      function triggerAndroidAutoDownload(url) {
+        if (autoTriggered || !isAndroid || isInAppBrowser) return;
+        autoTriggered = true;
+        statusEl.textContent = "Memulai unduhan otomatis di HP Anda...";
+        setTimeout(() => {
+          window.location.href = url;
+        }, 900);
+      }
 
       fetch(
         "https://api.github.com/repos/" +
-          encodeURIComponent(GITHUB_USER.trim()) +
+          encodeURIComponent(GITHUB_USER) +
           "/" +
           encodeURIComponent(GITHUB_REPO) +
           "/releases/latest"
       )
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (!data || !Array.isArray(data.assets)) return;
-          const asset = data.assets.find((a) => a.name === APK_NAME) || data.assets[0];
-          if (asset) {
-            linkEl.href = asset.browser_download_url;
-            const sizeMb = (asset.size / (1024 * 1024)).toFixed(1);
-            const updated = new Date(asset.updated_at).toLocaleDateString("id-ID", {
-              day: "numeric",
-              month: "short",
-              year: "numeric"
-            });
-            versionEl.textContent = sizeMb + " MB";
-            statusEl.textContent = "Pembaruan terakhir: " + updated;
+          let targetUrl = fallbackUrl;
+          if (data && Array.isArray(data.assets)) {
+            const asset = data.assets.find((a) => a.name === APK_NAME) || data.assets[0];
+            if (asset) {
+              targetUrl = asset.browser_download_url;
+              linkEl.href = targetUrl;
+              const sizeMb = (asset.size / (1024 * 1024)).toFixed(1);
+              const updated = new Date(asset.updated_at).toLocaleDateString("id-ID", {
+                day: "numeric",
+                month: "short",
+                year: "numeric"
+              });
+              versionEl.textContent = sizeMb + " MB";
+              statusEl.textContent = "Pembaruan terakhir: " + updated;
+            }
           }
+          triggerAndroidAutoDownload(targetUrl);
         })
-        .catch(() => {});
+        .catch(() => {
+          triggerAndroidAutoDownload(fallbackUrl);
+        });
     })();
   </script>
 </body>

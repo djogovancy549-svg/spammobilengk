@@ -1,4 +1,4 @@
-name: Build APK Android
+name: Build Android APK
 
 on:
   push:
@@ -25,7 +25,22 @@ jobs:
         with:
           gradle-version: 9.3.1
 
-      - name: Siapkan debug keystore
+      - name: Cek mode signing Release atau Debug
+        id: sign
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Siapkan debug keystore (jika mode debug)
+        if: steps.sign.outputs.mode == 'debug'
         run: |
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -33,22 +48,42 @@ jobs:
             keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Debug APK
-        run: gradle assembleDebug
+      - name: Build Signed Release APK & AAB (untuk Google Play)
+        if: steps.sign.outputs.mode == 'release'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          gradle assembleRelease bundleRelease
+          cp app/build/outputs/apk/release/app-release.apk blud-spam-nagekeo.apk
+          cp app/build/outputs/bundle/release/app-release.aab blud-spam-nagekeo.aab
 
-      - name: Upload APK
+      - name: Build Debug APK
+        if: steps.sign.outputs.mode == 'debug'
+        run: |
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk blud-spam-nagekeo.apk
+
+      - name: Upload Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: blud-spam-nagekeo-build
+          path: |
+            blud-spam-nagekeo.apk
+            blud-spam-nagekeo.aab
+          if-no-files-found: ignore
 
-      - name: Publikasikan APK ke GitHub Release
+      - name: Publikasikan ke GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk blud-spam-nagekeo.apk
+          FILES="blud-spam-nagekeo.apk"
+          if [ -f blud-spam-nagekeo.aab ]; then
+            FILES="blud-spam-nagekeo.apk blud-spam-nagekeo.aab"
+          fi
           if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest blud-spam-nagekeo.apk --clobber
+            gh release upload latest $FILES --clobber
           else
-            gh release create latest blud-spam-nagekeo.apk --title "BLUD SPAM Nagekeo Terbaru" --notes "Build otomatis aplikasi Android BLUD SPAM Nagekeo."
+            gh release create latest $FILES --title "BLUD SPAM Nagekeo Terbaru" --notes "Build otomatis aplikasi Android BLUD SPAM Nagekeo."
           fi
