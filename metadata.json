@@ -2,5 +2,7 @@
   "name": "BLUD SPAM Nagekeo",
   "description": "Sistem Absensi & Penugasan Lapangan BLUD SPAM Nagekeo",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -38,3 +41,14 @@ jobs:
         with:
           name: app-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Publikasikan APK ke GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk blud-spam-nagekeo.apk
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest blud-spam-nagekeo.apk --clobber
+          else
+            gh release create latest blud-spam-nagekeo.apk --title "BLUD SPAM Nagekeo Terbaru" --notes "Build otomatis aplikasi Android BLUD SPAM Nagekeo."
+          fi
