@@ -9,6 +9,7 @@ import android.util.Log
 import com.example.R
 import com.example.model.BannerSlide
 import com.example.model.StaffProfile
+import com.example.security.SecurityUtils
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -60,17 +61,28 @@ class LocalMediaStore(private val context: Context) {
         )
     )
 
+    private fun isInsideFilesDir(path: String?): Boolean {
+        if (path.isNullOrBlank()) return false
+        return runCatching {
+            val base = context.filesDir.canonicalPath
+            val f = File(path)
+            f.exists() && f.canonicalPath.startsWith(base + File.separator)
+        }.getOrDefault(false)
+    }
+
     fun loadStaffWithOverrides(base: StaffProfile): StaffProfile {
-        val prefix = "staff_${base.id}_"
+        val safeKey = SecurityUtils.sanitizeIdForFilename(base.id)
+        val prefix = "staff_${safeKey}_"
         val photoPath = prefs.getString("${prefix}photo_path", null)
-            ?.takeIf { File(it).exists() }
+            ?.takeIf { isInsideFilesDir(it) }
         return base.copy(
             profilePhotoPath = photoPath
         )
     }
 
     fun saveStaffProfile(staff: StaffProfile): StaffProfile {
-        val prefix = "staff_${staff.id}_"
+        val safeKey = SecurityUtils.sanitizeIdForFilename(staff.id)
+        val prefix = "staff_${safeKey}_"
         prefs.edit()
             .putString("${prefix}name", staff.name)
             .putString("${prefix}unit", staff.unit)
@@ -87,16 +99,20 @@ class LocalMediaStore(private val context: Context) {
 
     fun saveProfilePhotoBytes(staff: StaffProfile, bytes: ByteArray): StaffProfile? {
         val oldPath = staff.profilePhotoPath
-        val destFile = File(context.filesDir, "profile_${staff.id}_${System.currentTimeMillis()}.jpg")
+        val safeId = SecurityUtils.sanitizeIdForFilename(staff.id)
+        val destFile = SecurityUtils.resolveSafeChildFile(
+            context.filesDir,
+            "profile_${safeId}_${System.currentTimeMillis()}.jpg"
+        )
         return try {
             FileOutputStream(destFile).use { output ->
                 output.write(bytes)
             }
-            if (!oldPath.isNullOrBlank() && oldPath != destFile.absolutePath) {
-                runCatching { File(oldPath).delete() }
+            if (isInsideFilesDir(oldPath) && oldPath != destFile.absolutePath) {
+                runCatching { File(oldPath!!).delete() }
             }
             prefs.edit()
-                .putString("staff_${staff.id}_photo_path", destFile.absolutePath)
+                .putString("staff_${safeId}_photo_path", destFile.absolutePath)
                 .apply()
             staff.copy(profilePhotoPath = destFile.absolutePath)
         } catch (e: Exception) {
@@ -106,11 +122,12 @@ class LocalMediaStore(private val context: Context) {
     }
 
     fun clearProfilePhoto(staff: StaffProfile): StaffProfile {
-        staff.profilePhotoPath?.let { path ->
+        val safeId = SecurityUtils.sanitizeIdForFilename(staff.id)
+        staff.profilePhotoPath?.takeIf { isInsideFilesDir(it) }?.let { path ->
             runCatching { File(path).delete() }
         }
         prefs.edit()
-            .remove("staff_${staff.id}_photo_path")
+            .remove("staff_${safeId}_photo_path")
             .apply()
         return staff.copy(profilePhotoPath = null)
     }
@@ -185,7 +202,7 @@ class LocalMediaStore(private val context: Context) {
         return defaultBanners().map { def ->
             val idx = def.slotIndex
             val customPath = prefs.getString("banner_${idx}_path", null)
-                ?.takeIf { File(it).exists() }
+                ?.takeIf { isInsideFilesDir(it) }
             val title = prefs.getString("banner_${idx}_title", null) ?: def.title
             val subtitle = prefs.getString("banner_${idx}_subtitle", null) ?: def.subtitle
             val isActive = prefs.getBoolean("banner_${idx}_active", true)
@@ -201,11 +218,14 @@ class LocalMediaStore(private val context: Context) {
     fun saveBannerImage(slotIndex: Int, uri: Uri): BannerSlide? {
         if (slotIndex !in 0 until MAX_BANNERS) return null
         val oldPath = prefs.getString("banner_${slotIndex}_path", null)
-        val destFile = File(context.filesDir, "banner_${slotIndex}_${System.currentTimeMillis()}.jpg")
+        val destFile = SecurityUtils.resolveSafeChildFile(
+            context.filesDir,
+            "banner_${slotIndex}_${System.currentTimeMillis()}.jpg"
+        )
         if (!copyUriToFile(uri, destFile)) return null
 
-        if (!oldPath.isNullOrBlank() && oldPath != destFile.absolutePath) {
-            runCatching { File(oldPath).delete() }
+        if (isInsideFilesDir(oldPath) && oldPath != destFile.absolutePath) {
+            runCatching { File(oldPath!!).delete() }
         }
 
         prefs.edit()
@@ -229,9 +249,9 @@ class LocalMediaStore(private val context: Context) {
 
     fun resetBannerSlot(slotIndex: Int): List<BannerSlide> {
         if (slotIndex in 0 until MAX_BANNERS) {
-            prefs.getString("banner_${slotIndex}_path", null)?.let { path ->
-                runCatching { File(path).delete() }
-            }
+            prefs.getString("banner_${slotIndex}_path", null)
+                ?.takeIf { isInsideFilesDir(it) }
+                ?.let { path -> runCatching { File(path).delete() } }
             prefs.edit()
                 .remove("banner_${slotIndex}_path")
                 .remove("banner_${slotIndex}_title")
@@ -244,13 +264,26 @@ class LocalMediaStore(private val context: Context) {
 
     private fun copyUriToFile(uri: Uri, destFile: File): Boolean {
         return try {
+            val maxBytes = 6 * 1024 * 1024L
+            var total = 0L
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
-                    input.copyTo(output)
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxBytes) {
+                            runCatching { destFile.delete() }
+                            return false
+                        }
+                        output.write(buffer, 0, read)
+                    }
                 }
             }
             destFile.exists() && destFile.length() > 0
         } catch (_: Exception) {
+            runCatching { destFile.delete() }
             false
         }
     }

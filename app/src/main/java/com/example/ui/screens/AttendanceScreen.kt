@@ -40,6 +40,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.data.LocalMediaStore
 import com.example.model.*
+import com.example.security.SecurityUtils
 import com.example.ui.theme.*
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
@@ -91,6 +92,27 @@ fun AttendanceScreen(
 
     val fusedLocationClient = remember { LocationServices.getFusedLocationProviderClient(context) }
 
+    val applyVerifiedLocation: (Location?) -> Boolean = { candidate ->
+        when {
+            candidate == null -> false
+            SecurityUtils.isMockLocation(candidate) -> {
+                location = null
+                locationError = "Lokasi palsu (Fake GPS) terdeteksi. Nonaktifkan aplikasi lokasi tiruan untuk absensi."
+                true
+            }
+            !SecurityUtils.isValidCoordinate(candidate.latitude, candidate.longitude) -> {
+                location = null
+                locationError = "Koordinat GPS tidak valid. Silakan segarkan GPS."
+                true
+            }
+            else -> {
+                location = candidate
+                locationError = null
+                true
+            }
+        }
+    }
+
     val acquireGps: () -> Unit = {
         loadingLocation = true
         locationError = null
@@ -98,15 +120,12 @@ fun AttendanceScreen(
             val tokenSource = CancellationTokenSource()
             fusedLocationClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, tokenSource.token)
                 .addOnSuccessListener { currentLoc ->
-                    if (currentLoc != null) {
-                        location = currentLoc
+                    if (applyVerifiedLocation(currentLoc)) {
                         loadingLocation = false
                     } else {
                         fusedLocationClient.lastLocation
                             .addOnSuccessListener { lastLoc ->
-                                if (lastLoc != null) {
-                                    location = lastLoc
-                                } else {
+                                if (!applyVerifiedLocation(lastLoc)) {
                                     locationError = "Koordinat GPS belum tersedia. Aktifkan GPS dan coba lagi."
                                 }
                                 loadingLocation = false
@@ -236,6 +255,7 @@ fun AttendanceScreen(
 
     val canSubmit = !isSubmitting &&
         location != null &&
+        !SecurityUtils.isMockLocation(location!!) &&
         (type == AttendanceType.office || attachedPhotos.isNotEmpty())
 
     Scaffold(
@@ -631,6 +651,11 @@ fun AttendanceScreen(
             Button(
                 onClick = {
                     val currentLoc = location ?: return@Button
+                    if (SecurityUtils.isMockLocation(currentLoc)) {
+                        location = null
+                        locationError = "Lokasi palsu (Fake GPS) terdeteksi. Nonaktifkan aplikasi lokasi tiruan untuk absensi."
+                        return@Button
+                    }
                     onSubmit(
                         PendingAttendanceSubmission(
                             type = type,

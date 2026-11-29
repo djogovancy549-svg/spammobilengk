@@ -2,8 +2,10 @@ package com.example.data
 
 import android.util.Base64
 import com.example.model.*
+import com.example.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -26,8 +28,17 @@ class SheetsApi {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .followRedirects(true)
         .followSslRedirects(true)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            if (!SecurityUtils.isAllowedApiUrl(url.scheme, url.host)) {
+                throw IOException("Koneksi atau pengalihan ke host tidak tepercaya diblokir.")
+            }
+            chain.proceed(request)
+        }
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -40,10 +51,18 @@ class SheetsApi {
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
+        val cleanId = staffId.trim()
+        val cleanPin = pin.trim()
+        if (cleanId.isEmpty() || cleanId.length > 64 || cleanId.any { it.isISOControl() }) {
+            throw ApiException("Format ID Pegawai tidak valid.")
+        }
+        if (cleanPin.length !in 6..32 || cleanPin.any { it.isISOControl() }) {
+            throw ApiException("PIN harus terdiri dari minimal 6 karakter yang valid.")
+        }
         val payload = JSONObject().apply {
             put("action", "login")
-            put("staffId", staffId.trim())
-            put("pin", pin.trim())
+            put("staffId", cleanId)
+            put("pin", cleanPin)
         }
         val data = postObject(payload)
         val token = data.optString("token")
@@ -115,8 +134,8 @@ class SheetsApi {
             val links = mutableListOf<String>()
             if (linksArr != null) {
                 for (j in 0 until linksArr.length()) {
-                    val link = linksArr.optString(j)
-                    if (link.isNotBlank()) links.add(link)
+                    val safeLink = SecurityUtils.sanitizeHttpsUrl(linksArr.optString(j))
+                    if (safeLink != null) links.add(safeLink)
                 }
             }
 
@@ -179,6 +198,9 @@ class SheetsApi {
         accuracy: Float?,
         photoIds: List<String>
     ) {
+        if (!SecurityUtils.isValidCoordinate(latitude, longitude)) {
+            throw ApiException("Koordinat GPS tidak valid.")
+        }
         val attendanceObj = JSONObject().apply {
             put("type", type.name)
             put("session", session.label)
@@ -593,8 +615,8 @@ class SheetsApi {
                     statusCode = response.code
                     responseBody = response.body?.string().orEmpty()
                 }
-            } catch (e: IOException) {
-                throw ApiException("Gagal menghubungi server: ${e.localizedMessage ?: "Periksa koneksi internet"}")
+            } catch (_: IOException) {
+                throw ApiException("Gagal menghubungi server aman. Periksa koneksi internet Anda.")
             }
 
             val trimmed = responseBody.trim()

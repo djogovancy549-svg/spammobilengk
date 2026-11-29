@@ -33,6 +33,8 @@ import com.example.ui.theme.*
 fun StaffLoginScreen(
     initialStaffId: String,
     loading: Boolean,
+    cooldownSeconds: Int = 0,
+    isRootedWarning: Boolean = false,
     serverError: String?,
     onClearError: () -> Unit,
     onLogin: (String, String) -> Unit
@@ -202,6 +204,23 @@ fun StaffLoginScreen(
                             singleLine = true
                         )
 
+                        if (isRootedWarning) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFFFFFBEB),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFDE68A)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Peringatan keamanan: perangkat terdeteksi memiliki akses root. Pastikan hanya menginstal aplikasi resmi.",
+                                    color = Color(0xFF92400E),
+                                    style = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+
                         if (displayError != null) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Surface(
@@ -229,7 +248,7 @@ fun StaffLoginScreen(
                                     onLogin(staffId.trim(), pin.trim())
                                 }
                             },
-                            enabled = !loading,
+                            enabled = !loading && cooldownSeconds <= 0,
                             shape = RoundedCornerShape(18.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = PrimaryBlue,
@@ -251,6 +270,11 @@ fun StaffLoginScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
                                     text = "Menghubungkan...",
+                                    style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                )
+                            } else if (cooldownSeconds > 0) {
+                                Text(
+                                    text = "Tunggu $cooldownSeconds detik",
                                     style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 )
                             } else {

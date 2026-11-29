@@ -25,14 +25,19 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.LocalMediaStore
 import com.example.data.SessionExpiredException
 import com.example.data.SheetsApi
 import com.example.model.*
+import com.example.security.SecurityUtils
 import com.example.ui.components.BannerManagerBottomSheet
 import com.example.ui.components.StaffAvatar
 import com.example.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -72,6 +77,12 @@ fun MainAppContainer() {
 
     var loggingIn by remember { mutableStateOf(false) }
     var loginError by remember { mutableStateOf<String?>(null) }
+    var failedLoginAttempts by remember { mutableIntStateOf(0) }
+    var lockoutUntilMs by remember { mutableLongStateOf(0L) }
+    var cooldownSeconds by remember { mutableIntStateOf(0) }
+    val isRootedWarning = remember { SecurityUtils.isDevicePotentiallyRooted() }
+    var pausedAtMs by remember { mutableLongStateOf(0L) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var loadingAttendance by remember { mutableStateOf(false) }
     var loadingTasks by remember { mutableStateOf(false) }
@@ -179,43 +190,98 @@ fun MainAppContainer() {
         }
     }
 
+    LaunchedEffect(lockoutUntilMs) {
+        if (lockoutUntilMs > 0L) {
+            while (true) {
+                val remainingMs = lockoutUntilMs - System.currentTimeMillis()
+                if (remainingMs <= 0L) {
+                    cooldownSeconds = 0
+                    lockoutUntilMs = 0L
+                    failedLoginAttempts = 0
+                    break
+                }
+                cooldownSeconds = ((remainingMs + 999L) / 1000L).toInt()
+                delay(500L)
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (token != null) {
+                        pausedAtMs = System.currentTimeMillis()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    val pausedAt = pausedAtMs
+                    if (token != null && pausedAt > 0L) {
+                        val elapsed = System.currentTimeMillis() - pausedAt
+                        if (elapsed >= 15 * 60 * 1000L) {
+                            handleSessionExpired("Sesi dikunci otomatis setelah 15 menit tidak aktif demi keamanan.")
+                        }
+                    }
+                    pausedAtMs = 0L
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val loginAction: (String, String) -> Unit = { staffId, pin ->
-        loggingIn = true
-        loginError = null
-        coroutineScope.launch {
-            try {
-                val session = sheetsApi.login(staffId, pin)
-                mediaStore.saveLastStaffId(staffId)
-                lastStaffId = staffId
+        if (cooldownSeconds <= 0) {
+            loggingIn = true
+            loginError = null
+            coroutineScope.launch {
+                try {
+                    val session = sheetsApi.login(staffId, pin)
+                    failedLoginAttempts = 0
+                    lockoutUntilMs = 0L
+                    cooldownSeconds = 0
+                    mediaStore.saveLastStaffId(staffId)
+                    lastStaffId = staffId
 
-                token = session.token
-                officeConfig = session.officeConfig
-                var loadedStaff = mediaStore.loadStaffWithOverrides(session.staff)
-                staff = loadedStaff
-                banners = mediaStore.loadBanners()
+                    token = session.token
+                    officeConfig = session.officeConfig
+                    var loadedStaff = mediaStore.loadStaffWithOverrides(session.staff)
+                    staff = loadedStaff
+                    banners = mediaStore.loadBanners()
 
-                if (!loadedStaff.profilePhotoId.isNullOrBlank()) {
-                    launch {
-                        runCatching {
-                            val bytes = sheetsApi.getProfilePhoto(session.token)
-                            if (bytes != null && bytes.isNotEmpty()) {
-                                val updated = mediaStore.saveProfilePhotoBytes(loadedStaff, bytes)
-                                if (updated != null) {
-                                    loadedStaff = updated
-                                    staff = updated
+                    if (!loadedStaff.profilePhotoId.isNullOrBlank()) {
+                        launch {
+                            runCatching {
+                                val bytes = sheetsApi.getProfilePhoto(session.token)
+                                if (bytes != null && bytes.isNotEmpty()) {
+                                    val updated = mediaStore.saveProfilePhotoBytes(loadedStaff, bytes)
+                                    if (updated != null) {
+                                        loadedStaff = updated
+                                        staff = updated
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                launch { refreshAttendance(session.token) }
-                launch { refreshTasks(session.token, loadedStaff.isLeader) }
-                launch { refreshPerformance(session.token, performancePeriod) }
-            } catch (e: Exception) {
-                loginError = e.message ?: "Gagal masuk ke server."
-            } finally {
-                loggingIn = false
+                    launch { refreshAttendance(session.token) }
+                    launch { refreshTasks(session.token, loadedStaff.isLeader) }
+                    launch { refreshPerformance(session.token, performancePeriod) }
+                } catch (e: Exception) {
+                    failedLoginAttempts += 1
+                    if (failedLoginAttempts >= 5) {
+                        lockoutUntilMs = System.currentTimeMillis() + 30_000L
+                        cooldownSeconds = 30
+                        loginError = "Terlalu banyak percobaan masuk gagal. Tunggu 30 detik sebelum mencoba lagi."
+                    } else {
+                        loginError = e.message ?: "Gagal masuk ke server."
+                    }
+                } finally {
+                    loggingIn = false
+                }
             }
         }
     }
@@ -224,6 +290,8 @@ fun MainAppContainer() {
         StaffLoginScreen(
             initialStaffId = lastStaffId,
             loading = loggingIn,
+            cooldownSeconds = cooldownSeconds,
+            isRootedWarning = isRootedWarning,
             serverError = loginError,
             onClearError = { loginError = null },
             onLogin = loginAction
