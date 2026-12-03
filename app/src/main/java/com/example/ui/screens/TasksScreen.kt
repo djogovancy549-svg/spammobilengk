@@ -3,7 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -144,7 +144,13 @@ fun TasksScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(tasks, key = { it.id }) { task ->
+                        itemsIndexed(
+                            items = tasks,
+                            key = { index, task ->
+                                val cleanId = task.id.trim()
+                                if (cleanId.isNotEmpty()) "${cleanId}_$index" else "row_$index"
+                            }
+                        ) { _, task ->
                             TaskCard(
                                 currentStaff = staff,
                                 task = task,
@@ -188,15 +194,22 @@ fun TaskCard(
 
     val dateFormatter = remember { SimpleDateFormat("dd MMM yyyy", Locale("id", "ID")) }
 
-    val statusColor = when (task.status) {
-        "Diberikan", "Belum" -> Color(0xFFD97706)
-        "Diterima", "Proses" -> PrimaryBlue
-        "Dilaksanakan" -> Color(0xFF7C3AED)
-        "Terverifikasi", "Selesai" -> EmeraldGreen
+    val normalizedStatus = task.status.trim()
+    val statusColor = when {
+        normalizedStatus.equals("Diberikan", ignoreCase = true) ||
+            normalizedStatus.equals("Belum", ignoreCase = true) -> Color(0xFFD97706)
+        normalizedStatus.equals("Diterima", ignoreCase = true) ||
+            normalizedStatus.equals("Proses", ignoreCase = true) -> PrimaryBlue
+        normalizedStatus.equals("Dilaksanakan", ignoreCase = true) -> Color(0xFF7C3AED)
+        normalizedStatus.equals("Terverifikasi", ignoreCase = true) ||
+            normalizedStatus.equals("Selesai", ignoreCase = true) -> EmeraldGreen
         else -> MutedText
     }
 
-    val isAssignee = task.staffId == currentStaff.id
+    val isAssignee = (currentStaff.id.isNotBlank() &&
+        task.staffId.trim().equals(currentStaff.id.trim(), ignoreCase = true)) ||
+        (currentStaff.name.isNotBlank() &&
+            task.staffName.trim().equals(currentStaff.name.trim(), ignoreCase = true))
 
     Card(
         shape = RoundedCornerShape(20.dp),
@@ -223,7 +236,7 @@ fun TaskCard(
                     color = statusColor.copy(alpha = 0.15f)
                 ) {
                     Text(
-                        text = task.status,
+                        text = normalizedStatus.ifEmpty { "Belum" },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         style = TextStyle(color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     )
@@ -276,9 +289,11 @@ fun TaskCard(
                 )
             }
 
-            val canAccept = (task.status == "Diberikan" || task.status == "Belum") && isAssignee
-            val canComplete = (task.status == "Diterima" || task.status == "Proses") && isAssignee
-            val canVerify = task.status == "Dilaksanakan" && currentStaff.isLeader
+            val canAccept = (normalizedStatus.equals("Diberikan", ignoreCase = true) ||
+                normalizedStatus.equals("Belum", ignoreCase = true)) && isAssignee
+            val canComplete = (normalizedStatus.equals("Diterima", ignoreCase = true) ||
+                normalizedStatus.equals("Proses", ignoreCase = true)) && isAssignee
+            val canVerify = normalizedStatus.equals("Dilaksanakan", ignoreCase = true) && currentStaff.isLeader
             val showActions = canAccept || canComplete || canVerify
 
             if (showActions) {

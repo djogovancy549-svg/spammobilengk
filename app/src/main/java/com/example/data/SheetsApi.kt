@@ -47,7 +47,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbyzPyk3GzD4FbtP1nuWVihstbwsRjX0SK8IyEQthmCMUTSZPKqSUl-4nz1J_Crcr0vI/exec"
+            "https://script.google.com/macros/s/AKfycbyQ6463z90puo0fkULhXXtCxn8GjxVFFGCpv0e-oKdLWtHawSqZ9uPLf8DPUp3fTWKG/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {

@@ -503,7 +503,7 @@ fun AttendanceScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = when {
-                                    officeDistanceMeters == null -> SurfaceBg
+                                    officeDistanceMeters == null || !isOffice -> SurfaceBg
                                     withinOfficeRadius -> EmeraldGreen.copy(alpha = 0.12f)
                                     else -> Color(0xFFFEF2F2)
                                 },
@@ -522,12 +522,16 @@ fun AttendanceScreen(
                                             } else if (isOffice) {
                                                 "Absen kantor ditolak: jarak Anda ${officeDistanceMeters.roundToInt()} m (di luar radius ${effectiveOfficeConfig.radiusMeters.roundToInt()} m)"
                                             } else {
-                                                "Jarak ke kantor ${officeDistanceMeters.roundToInt()} m (radius kantor ${effectiveOfficeConfig.radiusMeters.roundToInt()} m)"
+                                                "Jarak ke kantor ${officeDistanceMeters.roundToInt()} m (absen lapangan bebas radius)"
                                             },
                                             style = TextStyle(
-                                                color = if (withinOfficeRadius) EmeraldGreen else Color(0xFFB91C1C),
+                                                color = when {
+                                                    withinOfficeRadius -> EmeraldGreen
+                                                    isOffice -> Color(0xFFB91C1C)
+                                                    else -> MutedText
+                                                },
                                                 fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = if (isOffice) FontWeight.Bold else FontWeight.Medium
                                             )
                                         )
                                     }
