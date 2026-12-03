@@ -578,10 +578,17 @@ fun MainAppContainer() {
         }
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
+            val currentStaff = staff!!
+            val hasFieldTask = remember(tasks.toList(), currentStaff.id, currentStaff.name) {
+                currentStaff.hasActiveTaskIn(tasks)
+            }
             when (tabIndex) {
                 0 -> HomeScreen(
                     records = records,
-                    staff = staff!!,
+                    staff = currentStaff,
+                    officeConfig = officeConfig,
+                    canFieldAttendance = hasFieldTask,
+                    tasksLoading = loadingTasks,
                     banners = banners,
                     performance = performance,
                     onOfficeTap = {
@@ -589,8 +596,12 @@ fun MainAppContainer() {
                         attendanceTargetType = AttendanceType.office
                     },
                     onFieldTap = {
-                        attendanceSubmitError = null
-                        attendanceTargetType = AttendanceType.field
+                        if (hasFieldTask) {
+                            attendanceSubmitError = null
+                            attendanceTargetType = AttendanceType.field
+                        } else {
+                            showToast("Absen Lapangan hanya aktif bagi staf yang tercantum pada sheet Tugas.")
+                        }
                     },
                     onNavigateTab = { targetIndex -> tabIndex = targetIndex },
                     onOpenMenu = openDrawer,

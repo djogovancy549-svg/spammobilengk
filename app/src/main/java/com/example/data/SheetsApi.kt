@@ -47,7 +47,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbyMWISoK5ekOny59ff3KF8tEAni1xVn_H9-pMhC-XwUSALKofCY54nMV_a5PB0q6Rge/exec"
+            "https://script.google.com/macros/s/AKfycbyzPyk3GzD4FbtP1nuWVihstbwsRjX0SK8IyEQthmCMUTSZPKqSUl-4nz1J_Crcr0vI/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -85,11 +85,43 @@ class SheetsApi {
         val defaultCfg = OfficeAttendanceConfig()
         val configJson = data.optJSONObject("officeConfig")
         val officeConfig = if (configJson != null) {
+            val deadlinesObj = configJson.optJSONObject("deadlines")
+            val legacyDeadline = configJson.optString("deadline", defaultCfg.deadline)
+                .trim()
+                .ifBlank { defaultCfg.deadline }
+            val s1 = pickValidDeadline(
+                deadlinesObj?.optNullableString("session1"),
+                deadlinesObj?.optNullableString("s1"),
+                deadlinesObj?.optNullableString("1"),
+                configJson.optNullableString("session1Deadline"),
+                configJson.optNullableString("deadline1"),
+                legacyDeadline,
+                fallback = defaultCfg.session1Deadline
+            )
+            val s2 = pickValidDeadline(
+                deadlinesObj?.optNullableString("session2"),
+                deadlinesObj?.optNullableString("s2"),
+                deadlinesObj?.optNullableString("2"),
+                configJson.optNullableString("session2Deadline"),
+                configJson.optNullableString("deadline2"),
+                fallback = defaultCfg.session2Deadline
+            )
+            val s3 = pickValidDeadline(
+                deadlinesObj?.optNullableString("session3"),
+                deadlinesObj?.optNullableString("s3"),
+                deadlinesObj?.optNullableString("3"),
+                configJson.optNullableString("session3Deadline"),
+                configJson.optNullableString("deadline3"),
+                fallback = defaultCfg.session3Deadline
+            )
             OfficeAttendanceConfig(
                 latitude = configJson.optNullableDouble("latitude") ?: defaultCfg.latitude,
                 longitude = configJson.optNullableDouble("longitude") ?: defaultCfg.longitude,
                 radiusMeters = configJson.optDouble("radiusMeters", defaultCfg.radiusMeters),
-                deadline = configJson.optString("deadline", defaultCfg.deadline).ifBlank { defaultCfg.deadline }
+                deadline = s1,
+                session1Deadline = s1,
+                session2Deadline = s2,
+                session3Deadline = s3
             )
         } else {
             defaultCfg
@@ -125,10 +157,11 @@ class SheetsApi {
             val rawTime = obj.optString("time").ifBlank { obj.optString("waktu") }
             val time = parseServerDate(rawTime) ?: Date()
             val cal = Calendar.getInstance().apply { this.time = time }
-            val session = AttendanceSession.at(
-                cal.get(Calendar.HOUR_OF_DAY),
-                cal.get(Calendar.MINUTE)
-            )?.label
+            val session = AttendanceSession.fromServerLabel(obj.optNullableString("session"))?.label
+                ?: AttendanceSession.at(
+                    cal.get(Calendar.HOUR_OF_DAY),
+                    cal.get(Calendar.MINUTE)
+                )?.label
 
             val linksArr = obj.optJSONArray("photoLinks")
             val links = mutableListOf<String>()
@@ -204,6 +237,7 @@ class SheetsApi {
         val attendanceObj = JSONObject().apply {
             put("type", type.name)
             put("session", session.label)
+            put("sessionNumber", session.number)
             put("latitude", latitude)
             put("longitude", longitude)
             if (accuracy != null) {
@@ -680,6 +714,16 @@ class SheetsApi {
             timeZone = TimeZone.getTimeZone("UTC")
         }
         return sdf.format(date)
+    }
+
+    private fun pickValidDeadline(vararg candidates: String?, fallback: String): String {
+        for (c in candidates) {
+            val trimmed = c?.trim() ?: continue
+            if (AttendanceSession.parseMinutes(trimmed) != null) {
+                return trimmed
+            }
+        }
+        return fallback
     }
 
     private fun JSONObject.optNullableString(key: String): String? {

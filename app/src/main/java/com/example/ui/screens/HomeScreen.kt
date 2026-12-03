@@ -34,6 +34,9 @@ import java.util.*
 fun HomeScreen(
     records: List<AttendanceRecord>,
     staff: StaffProfile,
+    officeConfig: OfficeAttendanceConfig?,
+    canFieldAttendance: Boolean,
+    tasksLoading: Boolean,
     banners: List<BannerSlide>,
     performance: StaffPerformance?,
     onOfficeTap: () -> Unit,
@@ -46,7 +49,11 @@ fun HomeScreen(
 ) {
     val now = Date()
     val calendar = Calendar.getInstance().apply { time = now }
-    val currentSession = AttendanceSession.at(calendar.get(Calendar.HOUR_OF_DAY), calendar.get(Calendar.MINUTE))
+    val currentSession = AttendanceSession.at(
+        calendar.get(Calendar.HOUR_OF_DAY),
+        calendar.get(Calendar.MINUTE),
+        officeConfig
+    )
 
     val todayRecords = records.filter {
         val c = Calendar.getInstance().apply { time = it.time }
@@ -246,7 +253,7 @@ fun HomeScreen(
                                     style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 )
                                 Text(
-                                    text = currentSession?.timeRange ?: "Jadwal harian terbagi dalam 3 sesi",
+                                    text = currentSession?.displayRange(officeConfig) ?: "Jadwal harian terbagi dalam 3 sesi",
                                     style = TextStyle(color = MutedText, fontSize = 12.sp)
                                 )
                             }
@@ -295,7 +302,7 @@ fun HomeScreen(
                                             maxLines = 1
                                         )
                                         Text(
-                                            text = s.timeRange.substringBefore(" WITA"),
+                                            text = s.shortRange(officeConfig),
                                             style = TextStyle(color = MutedText, fontSize = 9.5.sp),
                                             maxLines = 1
                                         )
@@ -340,6 +347,12 @@ fun HomeScreen(
                                 title = "Absen Lapangan",
                                 icon = Icons.Rounded.WaterDrop,
                                 color = EmeraldGreen,
+                                enabled = canFieldAttendance,
+                                statusBadge = when {
+                                    tasksLoading && !canFieldAttendance -> "Memuat..."
+                                    !canFieldAttendance -> "Perlu Tugas"
+                                    else -> null
+                                },
                                 modifier = Modifier.weight(1f).testTag("grid_field_attendance"),
                                 onClick = onFieldTap
                             )
@@ -376,6 +389,34 @@ fun HomeScreen(
                                 modifier = Modifier.weight(1f).testTag("grid_profile"),
                                 onClick = { onNavigateTab(4) }
                             )
+                        }
+                        if (!canFieldAttendance) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SurfaceBg,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Lock,
+                                        contentDescription = null,
+                                        tint = MutedText,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (tasksLoading) {
+                                            "Memeriksa daftar tugas Anda pada sheet Tugas..."
+                                        } else {
+                                            "Absen Lapangan khusus staf yang tercantum di sheet Tugas. Absen Kantor tetap aktif."
+                                        },
+                                        style = TextStyle(color = MutedText, fontSize = 11.sp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -464,39 +505,73 @@ fun GrabServiceItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: Color,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    statusBadge: String? = null,
     onClick: () -> Unit
 ) {
+    val effectiveTint = if (enabled) color else MutedText.copy(alpha = 0.6f)
+    val effectiveTextColor = if (enabled) DarkNavy else MutedText
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
             modifier = Modifier
                 .size(56.dp)
-                .background(color.copy(alpha = 0.15f), RoundedCornerShape(20.dp)),
+                .background(effectiveTint.copy(alpha = if (enabled) 0.15f else 0.10f), RoundedCornerShape(20.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = title,
-                tint = color,
+                tint = effectiveTint,
                 modifier = Modifier.size(28.dp)
             )
+            if (!enabled) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .size(18.dp)
+                        .background(Color.White, RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = "Terkunci",
+                        tint = MutedText,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = title,
             style = TextStyle(
-                color = DarkNavy,
+                color = effectiveTextColor,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             ),
             textAlign = TextAlign.Center,
             maxLines = 1
         )
+        if (!statusBadge.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = statusBadge,
+                style = TextStyle(
+                    color = MutedText,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                textAlign = TextAlign.Center,
+                maxLines = 1
+            )
+        }
     }
 }
 

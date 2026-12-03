@@ -1,26 +1,77 @@
 package com.example.model
 
 import java.util.Date
+import java.util.Locale
 
 enum class AttendanceType(val title: String) {
     office("Absen di Kantor"),
     field("Absen Lapangan")
 }
 
-enum class AttendanceSession(val label: String, val timeRange: String) {
-    first("Sesi 1 (Pagi)", "07:00 – 08:00 WITA"),
-    second("Sesi 2 (Siang)", "12:00 – 13:00 WITA"),
-    third("Sesi 3 (Sore)", "15:00 – 22:00 WITA");
+enum class AttendanceSession(
+    val number: Int,
+    val label: String,
+    val startTime: String,
+    val defaultDeadline: String,
+    val timeRange: String
+) {
+    first(1, "Sesi 1 (Pagi)", "07:00", "08:00", "07:00 – 08:00 WITA"),
+    second(2, "Sesi 2 (Siang)", "12:00", "13:00", "12:00 – 13:00 WITA"),
+    third(3, "Sesi 3 (Sore)", "15:00", "22:00", "15:00 – 22:00 WITA");
+
+    fun displayRange(config: OfficeAttendanceConfig?): String {
+        val end = config?.deadlineFor(this)?.takeIf { it.isNotBlank() } ?: defaultDeadline
+        return "$startTime – $end WITA"
+    }
+
+    fun shortRange(config: OfficeAttendanceConfig?): String {
+        val end = config?.deadlineFor(this)?.takeIf { it.isNotBlank() } ?: defaultDeadline
+        return "$startTime – $end"
+    }
 
     companion object {
-        fun at(hour: Int, minute: Int): AttendanceSession? {
+        fun at(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): AttendanceSession? {
             val minutes = hour * 60 + minute
+            val d1 = parseMinutes(config?.session1Deadline) ?: (8 * 60)
+            val d2 = parseMinutes(config?.session2Deadline) ?: (13 * 60)
+            val d3 = parseMinutes(config?.session3Deadline) ?: (22 * 60)
             return when {
-                minutes in (7 * 60)..(8 * 60 - 1) -> first
-                minutes in (12 * 60)..(13 * 60 - 1) -> second
-                minutes in (15 * 60)..(22 * 60) -> third
+                minutes in (7 * 60)..d1 -> first
+                minutes in (12 * 60)..d2 -> second
+                minutes in (15 * 60)..d3 -> third
                 else -> null
             }
+        }
+
+        fun recommendedFor(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): AttendanceSession {
+            at(hour, minute, config)?.let { return it }
+            val minutes = hour * 60 + minute
+            return when {
+                minutes < 11 * 60 -> first
+                minutes < 14 * 60 + 30 -> second
+                else -> third
+            }
+        }
+
+        fun fromServerLabel(raw: String?): AttendanceSession? {
+            if (raw.isNullOrBlank()) return null
+            val norm = raw.trim().lowercase(Locale.US)
+            return when {
+                norm.contains("sesi 1") || norm.contains("pagi") || norm == "1" -> first
+                norm.contains("sesi 2") || norm.contains("siang") || norm == "2" -> second
+                norm.contains("sesi 3") || norm.contains("sore") || norm == "3" -> third
+                else -> null
+            }
+        }
+
+        fun parseMinutes(hhmm: String?): Int? {
+            if (hhmm.isNullOrBlank()) return null
+            val parts = hhmm.trim().split(":")
+            if (parts.size != 2) return null
+            val h = parts[0].toIntOrNull() ?: return null
+            val m = parts[1].toIntOrNull() ?: return null
+            if (h !in 0..23 || m !in 0..59) return null
+            return h * 60 + m
         }
     }
 }
@@ -36,6 +87,17 @@ data class StaffProfile(
     val isLeader: Boolean
         get() = role.equals("PIMPINAN", ignoreCase = true) ||
             role.equals("Admin", ignoreCase = true)
+
+    fun hasActiveTaskIn(tasks: List<StaffTask>): Boolean {
+        val cleanId = id.trim()
+        val cleanName = name.trim()
+        return tasks.any { task ->
+            task.isActiveForFieldAttendance() && (
+                (cleanId.isNotEmpty() && task.staffId.trim().equals(cleanId, ignoreCase = true)) ||
+                    (cleanName.isNotEmpty() && task.staffName.trim().equals(cleanName, ignoreCase = true))
+                )
+        }
+    }
 }
 
 data class BannerSlide(
@@ -67,10 +129,19 @@ data class OfficeAttendanceConfig(
     val latitude: Double? = -8.560708755318950,
     val longitude: Double? = 121.26776008359900,
     val radiusMeters: Double = 35.0,
-    val deadline: String = "08:00"
+    val deadline: String = "08:00",
+    val session1Deadline: String = "08:00",
+    val session2Deadline: String = "13:00",
+    val session3Deadline: String = "22:00"
 ) {
     val isConfigured: Boolean
         get() = latitude != null && longitude != null
+
+    fun deadlineFor(session: AttendanceSession): String = when (session) {
+        AttendanceSession.first -> session1Deadline
+        AttendanceSession.second -> session2Deadline
+        AttendanceSession.third -> session3Deadline
+    }
 }
 
 data class LoginSessionData(
@@ -118,7 +189,13 @@ data class StaffTask(
     val verificationNote: String? = null,
     val verifierId: String = "",
     val verifierName: String = ""
-)
+) {
+    fun isActiveForFieldAttendance(): Boolean {
+        val cleanStatus = status.trim()
+        return !cleanStatus.equals("Terverifikasi", ignoreCase = true) &&
+            !cleanStatus.equals("Selesai", ignoreCase = true)
+    }
+}
 
 data class StaffPerformance(
     val period: String,
