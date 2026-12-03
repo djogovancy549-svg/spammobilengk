@@ -29,6 +29,18 @@ enum class AttendanceSession(
         return "$startTime – $end"
     }
 
+    fun startMinutes(): Int = parseMinutes(startTime) ?: 0
+
+    fun deadlineMinutes(config: OfficeAttendanceConfig?): Int =
+        parseMinutes(config?.deadlineFor(this)) ?: parseMinutes(defaultDeadline) ?: 0
+
+    fun isWithinWindow(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): Boolean {
+        val current = hour * 60 + minute
+        val start = startMinutes()
+        val end = deadlineMinutes(config)
+        return end >= start && current in start..end
+    }
+
     companion object {
         fun at(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): AttendanceSession? {
             val minutes = hour * 60 + minute

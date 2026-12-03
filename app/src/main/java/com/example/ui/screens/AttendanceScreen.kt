@@ -46,10 +46,14 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val MAX_ATTENDANCE_PHOTOS = 2
@@ -73,11 +77,27 @@ fun AttendanceScreen(
         if (officeConfig == null || !officeConfig.isConfigured) def else officeConfig
     }
 
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(10_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val currentCal = remember(nowMillis) {
+        Calendar.getInstance().apply { timeInMillis = nowMillis }
+    }
+    val currentHour = currentCal.get(Calendar.HOUR_OF_DAY)
+    val currentMinute = currentCal.get(Calendar.MINUTE)
+    val currentTimeText = remember(nowMillis) {
+        SimpleDateFormat("HH:mm", Locale.US).format(Date(nowMillis))
+    }
+
     var selectedSession by remember {
-        val cal = Calendar.getInstance()
         val recommended = AttendanceSession.recommendedFor(
-            cal.get(Calendar.HOUR_OF_DAY),
-            cal.get(Calendar.MINUTE),
+            currentHour,
+            currentMinute,
             effectiveOfficeConfig
         )
         mutableStateOf(recommended)
@@ -254,6 +274,13 @@ fun AttendanceScreen(
         }
     }
 
+    val activeSessionNow = AttendanceSession.at(currentHour, currentMinute, effectiveOfficeConfig)
+    val isWithinSelectedSession = selectedSession.isWithinWindow(
+        currentHour,
+        currentMinute,
+        effectiveOfficeConfig
+    )
+
     val isOffice = type == AttendanceType.office
     val withinOfficeRadius = officeDistanceMeters != null &&
         officeDistanceMeters <= effectiveOfficeConfig.radiusMeters
@@ -265,6 +292,7 @@ fun AttendanceScreen(
     val canSubmit = !isSubmitting &&
         location != null &&
         !SecurityUtils.isMockLocation(location!!) &&
+        isWithinSelectedSession &&
         (!isOffice || withinOfficeRadius) &&
         (isOffice || attachedPhotos.isNotEmpty())
 
@@ -341,12 +369,23 @@ fun AttendanceScreen(
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Sesi Absensi (3 Sesi Harian)",
-                            style = TextStyle(color = DarkNavy, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Sesi Absensi (3 Sesi Harian)",
+                                style = TextStyle(color = DarkNavy, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Jam: $currentTimeText WITA",
+                                style = TextStyle(color = MutedText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            )
+                        }
                         AttendanceSession.values().forEach { session ->
                             val isSelected = selectedSession == session
+                            val isSessionOpen = session.isWithinWindow(currentHour, currentMinute, effectiveOfficeConfig)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isSelected) accent.copy(alpha = 0.12f) else SurfaceBg,
@@ -369,15 +408,34 @@ fun AttendanceScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column {
-                                        Text(
-                                            text = session.label,
-                                            style = TextStyle(
-                                                color = if (isSelected) accent else DarkNavy,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.Bold
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = session.label,
+                                                style = TextStyle(
+                                                    color = if (isSelected) accent else DarkNavy,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             )
-                                        )
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSessionOpen) EmeraldGreen.copy(alpha = 0.14f) else Color(0xFFFEE2E2)
+                                            ) {
+                                                Text(
+                                                    text = if (isSessionOpen) "Aktif" else "Di Luar Jam",
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                    style = TextStyle(
+                                                        color = if (isSessionOpen) EmeraldGreen else Color(0xFFB91C1C),
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = session.displayRange(effectiveOfficeConfig),
                                             style = TextStyle(color = MutedText, fontSize = 11.5.sp)
@@ -634,6 +692,32 @@ fun AttendanceScreen(
                     }
                 }
 
+                if (!isWithinSelectedSession) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = Color(0xFFFEF2F2),
+                        border = BorderStroke(1.dp, Color(0xFFFECACA)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = Color(0xFFDC2626))
+                            Spacer(modifier = Modifier.width(10.dp))
+                            val sessionMsg = if (activeSessionNow != null) {
+                                "Absen ditolak untuk ${selectedSession.label}: jam sesi ini adalah ${selectedSession.displayRange(effectiveOfficeConfig)}. Pilih ${activeSessionNow.label} yang sedang aktif."
+                            } else {
+                                "Absen ditolak: pukul $currentTimeText WITA berada di luar jam ketentuan 3 sesi absen."
+                            }
+                            Text(
+                                text = sessionMsg,
+                                style = TextStyle(color = Color(0xFFB91C1C), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            )
+                        }
+                    }
+                }
+
                 if (isOutsideOfficeRadius) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -679,8 +763,20 @@ fun AttendanceScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
+            val rejected = !isWithinSelectedSession || isOutsideOfficeRadius
+
             Button(
                 onClick = {
+                    val liveCal = Calendar.getInstance()
+                    if (!selectedSession.isWithinWindow(
+                            liveCal.get(Calendar.HOUR_OF_DAY),
+                            liveCal.get(Calendar.MINUTE),
+                            effectiveOfficeConfig
+                        )
+                    ) {
+                        nowMillis = liveCal.timeInMillis
+                        return@Button
+                    }
                     val currentLoc = location ?: return@Button
                     if (SecurityUtils.isMockLocation(currentLoc)) {
                         location = null
@@ -707,7 +803,7 @@ fun AttendanceScreen(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = accent,
                     contentColor = Color.White,
-                    disabledContainerColor = if (isOutsideOfficeRadius) Color(0xFFDC2626).copy(alpha = 0.55f) else accent.copy(alpha = 0.5f),
+                    disabledContainerColor = if (rejected) Color(0xFFDC2626).copy(alpha = 0.55f) else accent.copy(alpha = 0.5f),
                     disabledContentColor = Color.White
                 ),
                 modifier = Modifier
@@ -728,16 +824,16 @@ fun AttendanceScreen(
                     )
                 } else {
                     Icon(
-                        imageVector = if (isOutsideOfficeRadius) Icons.Rounded.Block else Icons.Rounded.CheckCircle,
+                        imageVector = if (rejected) Icons.Rounded.Block else Icons.Rounded.CheckCircle,
                         contentDescription = null,
                         tint = Color.White
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isOutsideOfficeRadius) {
-                            "Ditolak — Di Luar Radius Kantor"
-                        } else {
-                            "Kirim Presensi (${selectedSession.label})"
+                        text = when {
+                            !isWithinSelectedSession -> "Ditolak — Di Luar Jam Sesi"
+                            isOutsideOfficeRadius -> "Ditolak — Di Luar Radius Kantor"
+                            else -> "Kirim Presensi (${selectedSession.label})"
                         },
                         style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     )
