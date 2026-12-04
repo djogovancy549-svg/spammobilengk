@@ -184,7 +184,8 @@ data class AttendanceRecord(
     val session: String? = null,
     val locationName: String? = null,
     val locationStatus: String? = null,
-    val distanceMeters: Double? = null
+    val distanceMeters: Double? = null,
+    val isOfflinePending: Boolean = false
 )
 
 data class FieldSession1DeadlineInfo(
@@ -362,3 +363,89 @@ data class TaskDirectory(
     val tasks: List<StaffTask>,
     val staff: List<TaskAssignee>
 )
+
+data class FacilityReport(
+    val id: String,
+    val createdAt: Date,
+    val staffId: String,
+    val staffName: String,
+    val unit: String = "",
+    val taskId: String = "",
+    val locationPoint: String,
+    val facilityType: String,
+    val hasDamage: Boolean = true,
+    val severity: String = "Sedang",
+    val suspectedCause: String = "",
+    val waterQuality: String = "Jernih",
+    val pressureBar: Double? = null,
+    val flowStatus: String = "Lancar",
+    val pipeDiameter: String = "",
+    val notes: String = "",
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val photoLinks: List<String> = emptyList(),
+    val isOfflinePending: Boolean = false
+)
+
+data class DamageHotspotAnalysis(
+    val locationPoint: String,
+    val incidentCount: Int,
+    val facilityType: String,
+    val highestSeverity: String,
+    val topCause: String,
+    val topCauseCount: Int,
+    val causeBreakdown: List<Pair<String, Int>>,
+    val lastIncidentAt: Date,
+    val latestLatitude: Double? = null,
+    val latestLongitude: Double? = null,
+    val latestWaterQuality: String = ""
+)
+
+data class PendingOfflineAttendance(
+    val localId: String,
+    val staffId: String,
+    val staffName: String,
+    val unit: String,
+    val type: AttendanceType,
+    val session: AttendanceSession,
+    val latitude: Double,
+    val longitude: Double,
+    val accuracy: Float?,
+    val recordedAtMs: Long,
+    val photoFilePaths: List<String> = emptyList(),
+    val lastError: String? = null
+)
+
+data class PendingOfflineFacilityReport(
+    val localId: String,
+    val staffId: String,
+    val staffName: String,
+    val unit: String,
+    val taskId: String = "",
+    val locationPoint: String,
+    val facilityType: String,
+    val hasDamage: Boolean,
+    val severity: String,
+    val suspectedCause: String,
+    val waterQuality: String,
+    val pressureBar: Double? = null,
+    val flowStatus: String,
+    val pipeDiameter: String,
+    val notes: String,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val recordedAtMs: Long,
+    val photoFilePaths: List<String> = emptyList(),
+    val lastError: String? = null
+)
+
+data class PendingOfflineTaskCompletion(
+    val localId: String,
+    val staffId: String,
+    val taskId: String,
+    val taskTitle: String,
+    val reportText: String,
+    val recordedAtMs: Long,
+    val lastError: String? = null
+)
+

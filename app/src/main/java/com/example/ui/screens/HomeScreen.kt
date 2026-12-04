@@ -39,12 +39,16 @@ fun HomeScreen(
     tasksLoading: Boolean,
     banners: List<BannerSlide>,
     performance: StaffPerformance?,
+    isOnline: Boolean = true,
+    pendingSyncCount: Int = 0,
+    isSyncing: Boolean = false,
     onOfficeTap: () -> Unit,
     onFieldTap: () -> Unit,
     onNavigateTab: (Int) -> Unit,
     onOpenMenu: () -> Unit,
     onManageBanners: () -> Unit,
     onRefresh: () -> Unit,
+    onSyncClick: () -> Unit = {},
     onInfoTap: () -> Unit
 ) {
     val now = Date()
@@ -392,6 +396,38 @@ fun HomeScreen(
                                 onClick = { onNavigateTab(4) }
                             )
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            GrabServiceItem(
+                                title = "Laporan Sarana",
+                                icon = Icons.Rounded.Plumbing,
+                                color = Color(0xFFE11D48),
+                                modifier = Modifier.weight(1f).testTag("grid_facility_reports"),
+                                onClick = { onNavigateTab(6) }
+                            )
+                            GrabServiceItem(
+                                title = "Sinkron Offline",
+                                icon = if (isOnline && pendingSyncCount == 0) Icons.Rounded.CloudDone else Icons.Rounded.CloudSync,
+                                color = if (pendingSyncCount > 0 || !isOnline) Color(0xFFD97706) else Color(0xFF0D9488),
+                                statusBadge = when {
+                                    isSyncing -> "Mengirim..."
+                                    pendingSyncCount > 0 -> "$pendingSyncCount antrean"
+                                    isOnline -> "Tersinkron"
+                                    else -> "Offline"
+                                },
+                                modifier = Modifier.weight(1f).testTag("grid_offline_sync"),
+                                onClick = onSyncClick
+                            )
+                            GrabServiceItem(
+                                title = "Panduan & Info",
+                                icon = Icons.Rounded.MenuBook,
+                                color = Color(0xFF6366F1),
+                                modifier = Modifier.weight(1f).testTag("grid_guide_info"),
+                                onClick = onInfoTap
+                            )
+                        }
                         if (!canFieldAttendance) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -658,14 +694,16 @@ fun AttendanceRecordTile(record: AttendanceRecord) {
                 )
             }
             val statusLabel = when {
+                record.isOfflinePending -> "Antrean Offline"
                 !record.locationStatus.isNullOrBlank() -> record.locationStatus
                 record.photoLinks.isNotEmpty() -> "${record.photoLinks.size} Foto Drive"
                 record.accuracy != null -> "±${record.accuracy.toInt()} m"
                 else -> "Tercatat"
             }
-            val badgeColor = when (record.locationStatus) {
-                "Di Lokasi" -> EmeraldGreen
-                "Di Luar Area" -> Color(0xFFD97706)
+            val badgeColor = when {
+                record.isOfflinePending -> Color(0xFFD97706)
+                record.locationStatus == "Di Lokasi" -> EmeraldGreen
+                record.locationStatus == "Di Luar Area" -> Color(0xFFD97706)
                 else -> color
             }
             Surface(

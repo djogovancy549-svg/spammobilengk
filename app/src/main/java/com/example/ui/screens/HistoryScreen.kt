@@ -46,7 +46,8 @@ private enum class HistoryFilter(val label: String) {
     ALL("Semua"),
     OFFICE("Di Kantor"),
     FIELD("Lapangan"),
-    WITH_PHOTO("Ada Foto")
+    WITH_PHOTO("Ada Foto"),
+    OFFLINE("Antrean Offline")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -65,12 +66,15 @@ fun HistoryScreen(
     val fieldCount = remember(records) { records.count { it.type == AttendanceType.field } }
     val photoCount = remember(records) { records.count { it.photoLinks.isNotEmpty() } }
 
+    val offlineCount = remember(records) { records.count { it.isOfflinePending } }
+
     val filteredRecords = remember(records, selectedFilter) {
         when (selectedFilter) {
             HistoryFilter.ALL -> records
             HistoryFilter.OFFICE -> records.filter { it.type == AttendanceType.office }
             HistoryFilter.FIELD -> records.filter { it.type == AttendanceType.field }
             HistoryFilter.WITH_PHOTO -> records.filter { it.photoLinks.isNotEmpty() }
+            HistoryFilter.OFFLINE -> records.filter { it.isOfflinePending }
         }
     }
 
@@ -215,7 +219,8 @@ fun HistoryScreen(
                                 HistoryFilter.ALL to records.size,
                                 HistoryFilter.OFFICE to officeCount,
                                 HistoryFilter.FIELD to fieldCount,
-                                HistoryFilter.WITH_PHOTO to photoCount
+                                HistoryFilter.WITH_PHOTO to photoCount,
+                                HistoryFilter.OFFLINE to offlineCount
                             )
                             HistoryFilter.entries.forEach { filter ->
                                 val selected = selectedFilter == filter
@@ -575,6 +580,27 @@ private fun AttendanceDetailBottomSheet(
 
             HorizontalDivider(color = BorderLine)
 
+            if (record.isOfflinePending) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFFEF3C7),
+                    border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.CloudSync, contentDescription = null, tint = Color(0xFFB45309))
+                        Text(
+                            text = "Absensi ini tersimpan di antrean offline dan akan otomatis dikirim ke server saat koneksi internet kembali.",
+                            style = TextStyle(color = Color(0xFF92400E), fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        )
+                    }
+                }
+            }
+
             // Informasi Pegawai & Sesi
             DetailSectionCard(title = "Informasi Presensi") {
                 DetailInfoRow("Nama Pegawai", record.staffName.ifBlank { "-" })
@@ -635,7 +661,11 @@ private fun AttendanceDetailBottomSheet(
             DetailSectionCard(title = "Foto Bukti (${record.photoLinks.size})") {
                 if (record.photoLinks.isEmpty()) {
                     Text(
-                        text = "Tidak ada lampiran foto pada catatan ini.",
+                        text = if (record.isOfflinePending) {
+                            "Foto yang diambil tersimpan lokal dan siap diunggah ke Google Drive saat sinkronisasi."
+                        } else {
+                            "Tidak ada lampiran foto pada catatan ini."
+                        },
                         style = TextStyle(color = MutedText, fontSize = 12.5.sp)
                     )
                 } else {
@@ -767,6 +797,7 @@ private fun resolveDistanceMeters(
 }
 
 private fun resolveStatusLabel(record: AttendanceRecord): String = when {
+    record.isOfflinePending -> "Menunggu Sinyal (Offline)"
     !record.locationStatus.isNullOrBlank() && record.locationStatus != "-" -> record.locationStatus
     record.type == AttendanceType.field -> "Lapangan"
     record.photoLinks.isNotEmpty() -> "${record.photoLinks.size} Foto Drive"
@@ -774,11 +805,11 @@ private fun resolveStatusLabel(record: AttendanceRecord): String = when {
     else -> "Tercatat"
 }
 
-private fun resolveStatusColor(record: AttendanceRecord, defaultColor: Color): Color =
-    when (record.locationStatus) {
-        "Di Lokasi" -> EmeraldGreen
-        "Di Luar Area" -> Color(0xFFDC2626)
-        "Lapangan" -> PrimaryBlue
-        "Belum ada lokasi terdaftar" -> Color(0xFFD97706)
-        else -> defaultColor
-    }
+private fun resolveStatusColor(record: AttendanceRecord, defaultColor: Color): Color = when {
+    record.isOfflinePending -> Color(0xFFD97706)
+    record.locationStatus == "Di Lokasi" -> EmeraldGreen
+    record.locationStatus == "Di Luar Area" -> Color(0xFFDC2626)
+    record.locationStatus == "Lapangan" -> PrimaryBlue
+    record.locationStatus == "Belum ada lokasi terdaftar" -> Color(0xFFD97706)
+    else -> defaultColor
+}

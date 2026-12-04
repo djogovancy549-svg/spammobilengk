@@ -126,11 +126,26 @@ fun TasksScreen(
     tasks: List<StaffTask>,
     assignees: List<TaskAssignee>,
     isLoading: Boolean,
+    isOnline: Boolean = true,
+    knownLocationPoints: List<String> = emptyList(),
     onOpenMenu: () -> Unit,
     onRefresh: () -> Unit,
     onCreateTask: (String, String, String, Date?) -> Unit,
     onAcceptTask: (StaffTask) -> Unit,
     onCompleteTask: (StaffTask, String) -> Unit,
+    onCompleteWithFacilityDamage: ((
+        task: StaffTask,
+        report: String,
+        locationPoint: String,
+        facilityType: String,
+        hasDamage: Boolean,
+        severity: String,
+        suspectedCause: String,
+        waterQuality: String,
+        pressureBar: Double?,
+        flowStatus: String,
+        pipeDiameter: String
+    ) -> Unit)? = null,
     onVerifyTask: (StaffTask, String) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -432,9 +447,17 @@ fun TasksScreen(
         reportTargetTask?.let { target ->
             TaskReportDialog(
                 taskTitle = target.title,
+                isOnline = isOnline,
+                knownLocationPoints = knownLocationPoints,
                 onDismiss = { reportTargetTask = null },
-                onSubmit = { report ->
-                    onCompleteTask(target, report)
+                onSubmit = { report, attachFacility, locPoint, facType, hasDmg, sev, cause, quality, press, flow, pipe ->
+                    if (attachFacility && onCompleteWithFacilityDamage != null) {
+                        onCompleteWithFacilityDamage(
+                            target, report, locPoint, facType, hasDmg, sev, cause, quality, press, flow, pipe
+                        )
+                    } else {
+                        onCompleteTask(target, report)
+                    }
                     reportTargetTask = null
                 }
             )
@@ -1219,11 +1242,49 @@ private fun TaskDetailRow(
 @Composable
 private fun TaskReportDialog(
     taskTitle: String,
+    isOnline: Boolean,
+    knownLocationPoints: List<String>,
     onDismiss: () -> Unit,
-    onSubmit: (String) -> Unit
+    onSubmit: (
+        reportText: String,
+        attachFacility: Boolean,
+        locationPoint: String,
+        facilityType: String,
+        hasDamage: Boolean,
+        severity: String,
+        suspectedCause: String,
+        waterQuality: String,
+        pressureBar: Double?,
+        flowStatus: String,
+        pipeDiameter: String
+    ) -> Unit
 ) {
     var reportText by remember { mutableStateOf("") }
     var reportError by remember { mutableStateOf<String?>(null) }
+
+    var attachFacility by remember { mutableStateOf(false) }
+    var locationPoint by remember { mutableStateOf("") }
+    var facilityType by remember { mutableStateOf("Pipa Distribusi") }
+    var hasDamage by remember { mutableStateOf(true) }
+    var severity by remember { mutableStateOf("Sedang") }
+    var suspectedCause by remember { mutableStateOf("Usia Pipa / Korosi") }
+    var waterQuality by remember { mutableStateOf("Jernih") }
+    var flowStatus by remember { mutableStateOf("Lancar") }
+    var pressureText by remember { mutableStateOf("") }
+    var pipeDiameter by remember { mutableStateOf("") }
+
+    val facilityTypes = listOf(
+        "Pipa Transmisi", "Pipa Distribusi", "Pompa / Booster",
+        "Intake / Sumber Air", "Reservoir / Bak", "Meteran / Sambungan Rumah",
+        "Valve / Aksesoris", "Kualitas & Kekeruhan Air"
+    )
+    val causes = listOf(
+        "Tekanan Berlebih", "Usia Pipa / Korosi", "Galian Pihak Ketiga",
+        "Pergeseran Tanah", "Sumbatan / Sedimen", "Gangguan Listrik / Pompa", "Cuaca / Banjir"
+    )
+    val severities = listOf("Ringan", "Sedang", "Berat", "Darurat")
+    val qualities = listOf("Jernih", "Agak Keruh", "Keruh", "Berbau")
+    val flows = listOf("Lancar", "Kecil / Tersendat", "Mati Total")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1232,11 +1293,36 @@ private fun TaskReportDialog(
         },
         title = { Text("Laporan Pelaksanaan Tugas") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = taskTitle,
                     style = TextStyle(color = DarkNavy, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 )
+                if (!isOnline) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFEF3C7),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = Color(0xFFB45309), modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Mode Offline: laporan disimpan di perangkat & otomatis dikirim saat sinyal tersedia.",
+                                style = TextStyle(color = Color(0xFFB45309), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = reportText,
                     onValueChange = { reportText = it; reportError = null },
@@ -1244,6 +1330,169 @@ private fun TaskReportDialog(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (attachFacility) Color(0xFFFFF1F2) else SurfaceBg,
+                    border = BorderStroke(1.dp, if (attachFacility) Color(0xFFFECDD3) else BorderLine),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Rounded.Plumbing,
+                            contentDescription = null,
+                            tint = if (attachFacility) Color(0xFFE11D48) else MutedText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Catat Titik Kerusakan / Sarana Air",
+                                style = TextStyle(color = DarkNavy, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Masuk ke analisis titik rawan Admin",
+                                style = TextStyle(color = MutedText, fontSize = 10.5.sp)
+                            )
+                        }
+                        Switch(checked = attachFacility, onCheckedChange = { attachFacility = it; reportError = null })
+                    }
+                }
+
+                if (attachFacility) {
+                    OutlinedTextField(
+                        value = locationPoint,
+                        onValueChange = { locationPoint = it; reportError = null },
+                        label = { Text("Titik Lokasi / Jaringan *") },
+                        placeholder = { Text("Mis. Pipa Distribusi Mbay KM 2") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (knownLocationPoints.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            knownLocationPoints.take(6).forEach { pt ->
+                                SuggestionChip(
+                                    onClick = { locationPoint = pt; reportError = null },
+                                    label = { Text(pt, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                    Text("Jenis Sarana", style = TextStyle(color = DarkNavy, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        facilityTypes.forEach { t ->
+                            val st = resolveFacilityStyle(t)
+                            val sel = facilityType == t
+                            FilterChip(
+                                selected = sel,
+                                onClick = { facilityType = t },
+                                leadingIcon = {
+                                    Icon(st.icon, contentDescription = null, tint = if (sel) Color.White else st.color, modifier = Modifier.size(15.dp))
+                                },
+                                label = { Text(t, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = st.color,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Ada Kerusakan / Kebocoran?", style = TextStyle(color = DarkNavy, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                        Switch(checked = hasDamage, onCheckedChange = { hasDamage = it })
+                    }
+                    if (hasDamage) {
+                        Text("Tingkat Keparahan", style = TextStyle(color = DarkNavy, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            severities.forEach { sev ->
+                                val (sc, _) = resolveSeverityColor(sev, true)
+                                FilterChip(
+                                    selected = severity == sev,
+                                    onClick = { severity = sev },
+                                    label = { Text(sev, fontSize = 11.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = sc,
+                                        selectedLabelColor = Color.White
+                                    )
+                                )
+                            }
+                        }
+                        Text("Perkiraan Penyebab", style = TextStyle(color = DarkNavy, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            causes.forEach { c ->
+                                FilterChip(
+                                    selected = suspectedCause == c,
+                                    onClick = { suspectedCause = c },
+                                    label = { Text(c, fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                    Text("Kondisi Air & Aliran", style = TextStyle(color = DarkNavy, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        qualities.forEach { q ->
+                            FilterChip(
+                                selected = waterQuality == q,
+                                onClick = { waterQuality = q },
+                                label = { Text("Air: $q", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        flows.forEach { f ->
+                            FilterChip(
+                                selected = flowStatus == f,
+                                onClick = { flowStatus = f },
+                                label = { Text("Aliran: $f", fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = pressureText,
+                            onValueChange = { pressureText = it },
+                            label = { Text("Tekanan (bar)") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = pipeDiameter,
+                            onValueChange = { pipeDiameter = it },
+                            label = { Text("Diameter/Bahan") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
                 if (reportError != null) {
                     Text(
                         text = reportError!!,
@@ -1257,14 +1506,27 @@ private fun TaskReportDialog(
             Button(
                 onClick = {
                     val trimmed = reportText.trim()
-                    if (trimmed.length < 3) {
-                        reportError = "Laporan pelaksanaan minimal 3 karakter."
-                    } else {
-                        onSubmit(trimmed)
+                    val cleanPoint = locationPoint.trim()
+                    when {
+                        trimmed.length < 3 -> reportError = "Laporan pelaksanaan minimal 3 karakter."
+                        attachFacility && cleanPoint.length < 3 -> reportError = "Nama titik lokasi sarana minimal 3 karakter."
+                        else -> onSubmit(
+                            trimmed,
+                            attachFacility,
+                            cleanPoint,
+                            facilityType,
+                            hasDamage,
+                            if (hasDamage) severity else "Normal",
+                            if (hasDamage) suspectedCause else "Tidak Ada",
+                            waterQuality,
+                            pressureText.trim().replace(",", ".").toDoubleOrNull(),
+                            flowStatus,
+                            pipeDiameter.trim()
+                        )
                     }
                 }
             ) {
-                Text("Kirim")
+                Text(if (isOnline) "Kirim" else "Simpan Offline")
             }
         },
         dismissButton = {

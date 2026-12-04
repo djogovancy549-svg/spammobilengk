@@ -24,7 +24,8 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 class SessionExpiredException(message: String) : Exception(message)
-class ApiException(message: String) : Exception(message)
+open class ApiException(message: String) : Exception(message)
+class NetworkUnavailableException(message: String) : ApiException(message)
 
 class SheetsApi {
     private val client = OkHttpClient.Builder()
@@ -50,7 +51,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbzrcUH3b8Qtlag0yM5C44YOzkeq21t5v6FsGjvg4hLxW3QUrc9TZGDurZT3Ri45wx0Q/exec"
+            "https://script.google.com/macros/s/AKfycbwUO6frAtOdm4_1f6S9j2HJPVhMD9JlmG0-h77CDdWbgK-ho8G9bc2zCSwg1QCaoEk/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -255,7 +256,8 @@ class SheetsApi {
         latitude: Double,
         longitude: Double,
         accuracy: Float?,
-        photoIds: List<String>
+        photoIds: List<String>,
+        recordedAtMs: Long? = null
     ) {
         if (!SecurityUtils.isValidCoordinate(latitude, longitude)) {
             throw ApiException("Koordinat GPS tidak valid.")
@@ -268,6 +270,10 @@ class SheetsApi {
             put("longitude", longitude)
             if (accuracy != null) {
                 put("accuracy", accuracy.toDouble())
+            }
+            if (recordedAtMs != null) {
+                put("recordedAt", formatIsoUtc(Date(recordedAtMs)))
+                put("offlineQueued", true)
             }
             put("photoIds", JSONArray(photoIds.take(2)))
         }
@@ -299,6 +305,7 @@ class SheetsApi {
     suspend fun saveAttendanceWithOptionalPhotos(
         token: String,
         submission: PendingAttendanceSubmission,
+        recordedAtMs: Long? = null,
         onStatus: (String) -> Unit
     ) {
         val photosToUpload = submission.photos.take(2)
@@ -331,7 +338,8 @@ class SheetsApi {
                 latitude = submission.latitude,
                 longitude = submission.longitude,
                 accuracy = submission.accuracy,
-                photoIds = uploadedPhotoIds
+                photoIds = uploadedPhotoIds,
+                recordedAtMs = recordedAtMs
             )
         } catch (e: ApiException) {
             val msg = e.message.orEmpty()
@@ -346,7 +354,8 @@ class SheetsApi {
                     latitude = submission.latitude,
                     longitude = submission.longitude,
                     accuracy = submission.accuracy,
-                    photoIds = emptyList()
+                    photoIds = emptyList(),
+                    recordedAtMs = recordedAtMs
                 )
             } else {
                 throw e
@@ -677,6 +686,146 @@ class SheetsApi {
         return String.format(Locale.US, "%04d-%02d", total / 12, (total % 12) + 1)
     }
 
+    suspend fun listFacilityReports(token: String): List<FacilityReport> {
+        val mobilePayload = JSONObject().apply {
+            put("action", "listFacilityReports")
+            put("token", token)
+        }
+        val array = try {
+            postArray(mobilePayload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            try {
+                postArray(JSONObject().apply {
+                    put("name", "listSarana")
+                    put("token", token)
+                    put("args", JSONArray())
+                })
+            } catch (e2: ApiException) {
+                if (isUnknownActionError(e2)) return emptyList() else throw e2
+            }
+        }
+
+        val list = ArrayList<FacilityReport>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val rawTime = obj.optString("createdAt")
+                .ifBlank { obj.optString("waktu") }
+                .ifBlank { obj.optString("time") }
+            val createdAt = parseServerDate(rawTime) ?: Date()
+            val linksArr = obj.optJSONArray("photoLinks") ?: obj.optJSONArray("foto")
+            val links = mutableListOf<String>()
+            if (linksArr != null) {
+                for (j in 0 until linksArr.length()) {
+                    val safeLink = SecurityUtils.sanitizeHttpsUrl(linksArr.optString(j))
+                    if (safeLink != null) links.add(safeLink)
+                }
+            }
+            list.add(
+                FacilityReport(
+                    id = obj.optString("id").ifBlank { "${createdAt.time}_$i" },
+                    createdAt = createdAt,
+                    staffId = obj.optString("staffId").ifBlank { obj.optString("idPegawai") },
+                    staffName = obj.optString("staffName").ifBlank { obj.optString("nama") },
+                    unit = obj.optString("unit"),
+                    taskId = obj.optString("taskId").ifBlank { obj.optString("idTugas") },
+                    locationPoint = obj.optString("locationPoint").ifBlank { obj.optString("titik") },
+                    facilityType = obj.optString("facilityType").ifBlank { obj.optString("jenis") },
+                    hasDamage = obj.optBoolean("hasDamage", obj.optString("adaKerusakan", "Ya").equals("Ya", true)),
+                    severity = obj.optString("severity").ifBlank { obj.optString("keparahan", "Sedang") },
+                    suspectedCause = obj.optString("suspectedCause").ifBlank { obj.optString("penyebab") },
+                    waterQuality = obj.optString("waterQuality").ifBlank { obj.optString("kualitasAir", "Jernih") },
+                    pressureBar = obj.optNullableDouble("pressureBar") ?: obj.optNullableDouble("tekanan"),
+                    flowStatus = obj.optString("flowStatus").ifBlank { obj.optString("aliran", "Lancar") },
+                    pipeDiameter = obj.optString("pipeDiameter").ifBlank { obj.optString("diameter") },
+                    notes = obj.optString("notes").ifBlank { obj.optString("catatan") },
+                    latitude = obj.optNullableDouble("latitude") ?: obj.optNullableDouble("lat"),
+                    longitude = obj.optNullableDouble("longitude") ?: obj.optNullableDouble("lng"),
+                    photoLinks = links,
+                    isOfflinePending = false
+                )
+            )
+        }
+        return list
+    }
+
+    suspend fun saveFacilityReport(
+        token: String,
+        taskId: String,
+        locationPoint: String,
+        facilityType: String,
+        hasDamage: Boolean,
+        severity: String,
+        suspectedCause: String,
+        waterQuality: String,
+        pressureBar: Double?,
+        flowStatus: String,
+        pipeDiameter: String,
+        notes: String,
+        latitude: Double?,
+        longitude: Double?,
+        photos: List<PendingPhotoAttachment>,
+        recordedAtMs: Long? = null,
+        onStatus: (String) -> Unit = {}
+    ) {
+        val uploadedPhotoIds = mutableListOf<String>()
+        val photosToUpload = photos.take(2)
+        for ((idx, photo) in photosToUpload.withIndex()) {
+            onStatus("Mengunggah foto sarana (${idx + 1}/${photosToUpload.size})...")
+            try {
+                val uploaded = uploadPhoto(
+                    token = token,
+                    name = photo.fileName,
+                    mimeType = photo.mimeType,
+                    bytes = photo.bytes
+                )
+                uploadedPhotoIds.add(uploaded.id)
+            } catch (e: ApiException) {
+                if (isUnknownActionError(e)) break else throw e
+            }
+        }
+
+        onStatus("Menyimpan laporan sarana...")
+        val reportObj = JSONObject().apply {
+            put("taskId", taskId.trim())
+            put("locationPoint", locationPoint.trim())
+            put("facilityType", facilityType.trim())
+            put("hasDamage", hasDamage)
+            put("severity", severity.trim())
+            put("suspectedCause", suspectedCause.trim())
+            put("waterQuality", waterQuality.trim())
+            if (pressureBar != null) put("pressureBar", pressureBar)
+            put("flowStatus", flowStatus.trim())
+            put("pipeDiameter", pipeDiameter.trim())
+            put("notes", notes.trim())
+            if (latitude != null && longitude != null && SecurityUtils.isValidCoordinate(latitude, longitude)) {
+                put("latitude", latitude)
+                put("longitude", longitude)
+            }
+            if (recordedAtMs != null) {
+                put("recordedAt", formatIsoUtc(Date(recordedAtMs)))
+                put("offlineQueued", true)
+            }
+            put("photoIds", JSONArray(uploadedPhotoIds))
+        }
+        val payload = JSONObject().apply {
+            put("action", "saveFacilityReport")
+            put("token", token)
+            put("report", reportObj)
+        }
+        try {
+            postObject(payload)
+        } catch (e: ApiException) {
+            if (!isUnknownActionError(e)) throw e
+            val dashPayload = JSONObject().apply {
+                put("name", "saveSarana")
+                put("token", token)
+                put("args", JSONArray().apply { put(reportObj) })
+            }
+            postObject(dashPayload)
+        }
+    }
+
     suspend fun logout(token: String) {
         val payload = JSONObject().apply {
             put("action", "logout")
@@ -717,7 +866,7 @@ class SheetsApi {
                         response.code to response.body?.string().orEmpty()
                     }
                 } catch (_: IOException) {
-                    throw ApiException("Gagal menghubungi server aman. Periksa koneksi internet Anda.")
+                    throw NetworkUnavailableException("Tidak ada koneksi internet atau server tidak terjangkau.")
                 }
             }
 

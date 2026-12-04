@@ -64,6 +64,7 @@ fun AttendanceScreen(
     officeConfig: OfficeAttendanceConfig?,
     mediaStore: LocalMediaStore,
     isSubmitting: Boolean,
+    isOnline: Boolean = true,
     submitStatusText: String?,
     submitError: String?,
     onBack: () -> Unit,
@@ -371,6 +372,44 @@ fun AttendanceScreen(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (!isOnline) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = Color(0xFFFEF3C7),
+                        border = BorderStroke(1.dp, Color(0xFFFCD34D)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(Color(0xFFD97706).copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = Color(0xFFB45309)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Mode Offline Aktif",
+                                    style = TextStyle(color = Color(0xFF92400E), fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                                )
+                                Text(
+                                    text = "Tidak ada sinyal internet. Data absensi, GPS & foto tetap disimpan di perangkat dan otomatis dikirim saat jaringan kembali.",
+                                    style = TextStyle(color = Color(0xFFB45309), fontSize = 11.5.sp, lineHeight = 16.sp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 3-Session Selector Card
                 Card(
                     shape = RoundedCornerShape(22.dp),
@@ -877,7 +916,7 @@ fun AttendanceScreen(
                 enabled = canSubmit,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = accent,
+                    containerColor = if (isOnline) accent else Color(0xFFD97706),
                     contentColor = Color.White,
                     disabledContainerColor = if (rejected) Color(0xFFDC2626).copy(alpha = 0.55f) else accent.copy(alpha = 0.5f),
                     disabledContentColor = Color.White
@@ -900,7 +939,11 @@ fun AttendanceScreen(
                     )
                 } else {
                     Icon(
-                        imageVector = if (rejected) Icons.Rounded.Block else Icons.Rounded.CheckCircle,
+                        imageVector = when {
+                            rejected -> Icons.Rounded.Block
+                            !isOnline -> Icons.Rounded.Save
+                            else -> Icons.Rounded.CheckCircle
+                        },
                         contentDescription = null,
                         tint = Color.White
                     )
@@ -910,6 +953,7 @@ fun AttendanceScreen(
                             waitingGpsForDynamicSesi1 -> "Menunggu Koordinat GPS..."
                             !isWithinSelectedSession -> "Ditolak — Di Luar Jam Sesi"
                             isOutsideOfficeRadius -> "Ditolak — Di Luar Radius Kantor"
+                            !isOnline -> "Simpan Offline (${selectedSession.label})"
                             else -> "Kirim Presensi (${selectedSession.label})"
                         },
                         style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
