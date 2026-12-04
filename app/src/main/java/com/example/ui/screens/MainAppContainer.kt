@@ -819,19 +819,31 @@ fun MainAppContainer() {
     }
 
     if (showInfoDialog) {
-        AlertDialog(
-            onDismissRequest = { showInfoDialog = false },
-            title = { Text("Informasi Sistem") },
-            text = {
-                Text(
-                    "Aplikasi terhubung otomatis dengan server dashboard admin BLUD SPAM Nagekeo."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { showInfoDialog = false }) {
-                    Text("Tutup")
-                }
+        staff?.let { currentStaff ->
+            val canField = remember(tasks.toList(), currentStaff.id, currentStaff.name) {
+                currentStaff.hasActiveTaskIn(tasks)
             }
-        )
+            val activeTasksCount = remember(tasks.toList()) {
+                tasks.count { it.isActiveForFieldAttendance() }
+            }
+            SystemInfoGuideSheet(
+                staff = currentStaff,
+                officeConfig = officeConfig,
+                canFieldAttendance = canField,
+                activeTaskCount = activeTasksCount,
+                performance = performance,
+                onRefreshData = {
+                    val activeToken = token ?: return@SystemInfoGuideSheet
+                    val isLeader = currentStaff.isLeader
+                    coroutineScope.launch {
+                        refreshAttendance(activeToken)
+                        refreshTasks(activeToken, isLeader)
+                        refreshPerformance(activeToken, performancePeriod)
+                        showToast("Data disinkronkan dengan Google Sheets.")
+                    }
+                },
+                onDismiss = { showInfoDialog = false }
+            )
+        }
     }
 }
