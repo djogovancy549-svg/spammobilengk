@@ -1,0 +1,776 @@
+/**
+ * DASHBOARD STAF, TUGAS & MONITORING ABSENSI  --  Admin Code.gs (Terintegrasi Mobile)
+ * Spreadsheet: "Data Absen"
+ * File pendamping dalam 1 project: index.html, Cabang.gs, Kinerja.gs, Arsip.gs
+ */
+
+const SS_ID = '1T6aqxUtrxT2aLVZMdOf0BFaQ6dCmrqQndA_0NRYorAg';
+const SH = { STAF: 'Staf', TUGAS: 'Tugas', SET: 'Pengaturan', ABS: 'Absensi', LOG: 'Log Audit' };
+const HEAD = {
+  'Staf': ['ID Pegawai', 'Nama', 'Unit Kerja', 'Salt PIN', 'Hash PIN', 'Aktif', 'Peran', 'Lokasi Kerja'],
+  'Tugas': [
+    'ID Tugas', 'ID Pegawai', 'Nama', 'Judul Tugas', 'Deskripsi', 'Lokasi', 'Tenggat', 'Status', 'Dibuat',
+    'Dibuat Pada', 'ID Pimpinan', 'Nama Pimpinan', 'Nama Staf', 'Judul',
+    'Diterima Pada', 'Dilaksanakan Pada', 'Laporan Pelaksanaan',
+    'Diverifikasi Pada', 'Catatan Verifikasi', 'ID Verifikator', 'Nama Verifikator'
+  ],
+  'Pengaturan': ['Nama Lokasi', 'Latitude', 'Longitude', 'Radius (m)', 'Radius Lapangan (m)', 'Kunci', 'Nilai', 'Keterangan'],
+  'Absensi': [
+    'Waktu', 'ID Pegawai', 'Nama', 'Jenis', 'Latitude', 'Longitude', 'Akurasi (m)',
+    'Lokasi Terdekat', 'Jarak (m)', 'Status Lokasi',
+    'ID Absensi', 'Unit Kerja', 'Jenis Absensi', 'Sesi', 'Tautan Foto Drive (JSON)'
+  ],
+  'Log Audit': ['Waktu', 'Pengguna', 'Aksi', 'Detail', 'Hasil'],
+  'Kinerja': [
+    'Periode', 'ID Pegawai', 'Nama', 'Unit Kerja', 'Hari Kerja', 'Hadir',
+    'Kehadiran (%)', 'Tepat Waktu (%)', 'Di Lokasi (%)', 'Absen Pulang (%)', 'Tugas Selesai (%)',
+    'Nilai', 'Kategori', 'Tunda Gaji', 'Keterangan', 'Catatan', 'Disimpan', 'Oleh'
+  ]
+};
+const SESSION_MAX_SEC = 6 * 60 * 60;
+const IDLE_MS = 30 * 60 * 1000;
+const MAX_FAIL = 5;
+const LOCK_SEC = 15 * 60;
+const HASH_ROUNDS = 200;
+const DEFAULT_ADMIN_USER = 'admin';
+const DEFAULT_ADMIN_PASS = 'admin@2026';
+const STATUS_TUGAS = ['Belum', 'Diberikan', 'Proses', 'Diterima', 'Dilaksanakan', 'Selesai', 'Terverifikasi'];
+
+class UErr extends Error {}
+function U_(msg, code) { const e = new UErr(msg); e.code = code || ''; throw e; }
+
+/* ===================== PINTU MASUK ===================== */
+function doGet() {
+  ensureSheets_();
+  return HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('Dashboard BLUD SPAM Nagekeo')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
+}
+
+function api(name, token, args) {
+  try {
+    name = String(name || '');
+    if (!Object.prototype.hasOwnProperty.call(ROUTES_, name)) U_('Permintaan tidak dikenal');
+    if (!Array.isArray(args)) args = [];
+    if (JSON.stringify(args).length > 20000) U_('Data terlalu besar');
+    return { ok: true, data: ROUTES_[name](String(token || ''), args) };
+  } catch (e) {
+    if (e instanceof UErr) return { ok: false, msg: e.message, code: e.code || '' };
+    console.error(e && e.stack ? e.stack : e);
+    return { ok: false, msg: 'Terjadi kesalahan sistem. Coba lagi.' };
+  }
+}
+
+/* ===================== FUNGSI PEMILIK ===================== */
+function ownerOnly_() {
+  let a = '', e = '';
+  try { a = Session.getActiveUser().getEmail(); e = Session.getEffectiveUser().getEmail(); } catch (x) {}
+  if (!a || a !== e) throw new Error('Hanya pemilik skrip yang boleh menjalankan fungsi ini dari editor.');
+}
+
+function setup() {
+  ownerOnly_();
+  ensureSheets_(true); getAdmin_(); pepper_();
+  Logger.log('Header sheet, akun admin awal, dan kunci rahasia siap.');
+}
+
+function amankanSpreadsheet() {
+  ownerOnly_();
+  ensureSheets_(true);
+  const ss = ss_(), me = Session.getEffectiveUser();
+  Object.keys(HEAD).forEach(n => {
+    const sh = ss.getSheetByName(n);
+    sh.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach(p => p.remove());
+    const p = sh.protect().setDescription('Dilindungi: hanya pemilik skrip');
+    p.addEditor(me);
+    p.removeEditors(p.getEditors().filter(u => u.getEmail() !== me.getEmail()));
+    if (p.canDomainEdit()) p.setDomainEdit(false);
+  });
+  Logger.log('Semua tab dilindungi. Jangan lupa: Share > General access > Restricted.');
+}
+
+function resetAdmin() {
+  ownerOnly_();
+  const p = PropertiesService.getScriptProperties();
+  const old = p.getProperty('ADMIN_USER');
+  ['ADMIN_USER', 'ADMIN_SALT', 'ADMIN_HASH', 'ADMIN_DEF'].forEach(k => p.deleteProperty(k));
+  const adm = getAdmin_();
+  if (old) { invalidate_(old); CacheService.getScriptCache().remove('f_' + old.toLowerCase()); }
+  CacheService.getScriptCache().remove('f_' + adm.user.toLowerCase());
+  audit_('pemilik', 'RESET_ADMIN', 'Akun admin dikembalikan ke bawaan', 'OK');
+  Logger.log('Akun admin kembali ke bawaan.');
+}
+
+/* ===================== UTIL SHEET ===================== */
+function ss_() { return SpreadsheetApp.openById(SS_ID); }
+function tz_() { return Session.getScriptTimeZone() || 'Asia/Makassar'; }
+function fmt_(d, f) { return Utilities.formatDate(d, tz_(), f); }
+
+function ensureHeadersFor_(sh, need) {
+  const lc = Math.max(sh.getLastColumn(), 1);
+  const cur = sh.getRange(1, 1, 1, lc).getValues()[0].map(String);
+  if (cur.every(x => x === '')) {
+    sh.getRange(1, 1, 1, need.length).setValues([need]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  } else {
+    const missing = need.filter(h => cur.indexOf(h) < 0);
+    if (missing.length) {
+      let last = 0;
+      cur.forEach((x, i) => { if (x !== '') last = i + 1; });
+      sh.getRange(1, last + 1, 1, missing.length).setValues([missing]).setFontWeight('bold');
+    }
+  }
+}
+
+function ensureSheets_(force) {
+  const c = CacheService.getScriptCache();
+  if (!force && c.get('ens')) return;
+  const ss = ss_();
+  Object.keys(HEAD).forEach(name => {
+    const sh = ss.getSheetByName(name) || ss.insertSheet(name);
+    ensureHeadersFor_(sh, HEAD[name]);
+  });
+  c.put('ens', '1', 3600);
+}
+
+function norm_(v) {
+  if (v instanceof Date) return fmt_(v, 'yyyy-MM-dd HH:mm:ss').replace(' 00:00:00', '');
+  return v === null || v === undefined ? '' : String(v);
+}
+
+function table_(name) {
+  const sh = ss_().getSheetByName(name);
+  if (!sh || sh.getLastRow() < 1) return { sh: sh, h: [], rows: [] };
+  const v = sh.getDataRange().getValues();
+  const h = v[0].map(String);
+  const rows = [];
+  for (let i = 1; i < v.length; i++) {
+    if (v[i].every(cell => String(cell).trim() === '')) continue;
+    const o = { _row: i + 1 };
+    h.forEach((k, j) => { if (k) o[k] = norm_(v[i][j]); });
+    rows.push(o);
+  }
+  return { sh: sh, h: h, rows: rows };
+}
+
+function headers_(sh) { return sh.getRange(1, 1, 1, Math.max(sh.getLastColumn(), 1)).getValues()[0].map(String); }
+
+function append_(name, obj) {
+  const sh = ss_().getSheetByName(name) || ss_().insertSheet(name);
+  if (HEAD[name]) ensureHeadersFor_(sh, HEAD[name]);
+  const h = headers_(sh);
+  if (name === SH.LOG && sh.getLastRow() > 6000) sh.deleteRows(2, 1000);
+  const row = h.map(k => (obj[k] !== undefined ? obj[k] : ''));
+  const r = sh.getLastRow() + 1;
+  const rg = sh.getRange(r, 1, 1, h.length);
+  rg.setNumberFormat('@');
+  rg.setValues([row]);
+}
+
+function update_(name, rowNum, obj) {
+  const sh = ss_().getSheetByName(name);
+  if (HEAD[name]) ensureHeadersFor_(sh, HEAD[name]);
+  const h = headers_(sh);
+  Object.keys(obj).forEach(k => {
+    const c = h.indexOf(k);
+    if (c >= 0) { const cell = sh.getRange(rowNum, c + 1); cell.setNumberFormat('@'); cell.setValue(obj[k]); }
+  });
+}
+
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); } finally { lock.releaseLock(); }
+}
+
+/* ===================== VALIDASI INPUT ===================== */
+function txt_(v, max, label, required, nl) {
+  let s = String(v == null ? '' : v);
+  s = s.replace(nl ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f<>]/g : /[\u0000-\u001f\u007f<>]/g, ' ').trim();
+  if (required && !s) U_(label + ' wajib diisi');
+  if (s.length > max) U_(label + ' maksimal ' + max + ' karakter');
+  if (/^[=+\-@]/.test(s)) s = "'" + s;
+  return s;
+}
+function idv_(v) {
+  const s = String(v == null ? '' : v).trim();
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(s)) U_('ID Pegawai 1-40 karakter: huruf, angka, titik, strip, garis bawah');
+  return s;
+}
+function numCoord_(v) {
+  const s = String(v == null ? '' : v).trim().replace(',', '.');
+  if (!s) return NaN;
+  return Number(s);
+}
+function dt_(v) {
+  const s = String(v || '').trim();
+  if (!s) return '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) U_('Format tanggal tidak valid');
+  return s;
+}
+function pinOk_(pin) {
+  if (!/^\d{6,8}$/.test(pin)) U_('PIN harus 6-8 digit angka');
+  if (/^(\d)\1+$/.test(pin) || '0123456789'.indexOf(pin) >= 0 || '9876543210'.indexOf(pin) >= 0) U_('PIN terlalu mudah ditebak');
+}
+function pwOk_(pw, user) {
+  if (pw.length < 10 || pw.length > 64) U_('Password harus 10-64 karakter');
+  if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) U_('Password harus mengandung huruf dan angka');
+  if (pw !== pw.trim()) U_('Password tidak boleh diawali/diakhiri spasi');
+  if (pw === DEFAULT_ADMIN_PASS || pw.toLowerCase().indexOf(String(user).toLowerCase()) >= 0) U_('Password terlalu mudah ditebak');
+}
+
+/* ===================== KRIPTO & SESI ===================== */
+let PEPPER_ = null;
+function pepper_() {
+  if (PEPPER_) return PEPPER_;
+  const p = PropertiesService.getScriptProperties();
+  let v = p.getProperty('PEPPER');
+  if (!v) { v = Utilities.getUuid() + Utilities.getUuid() + Utilities.getUuid(); p.setProperty('PEPPER', v); }
+  PEPPER_ = v; return v;
+}
+function hex_(bytes) { return bytes.map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join(''); }
+function legacyHash_(salt, pin) {
+  return hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(salt) + String(pin), Utilities.Charset.UTF_8));
+}
+function hashV2_(salt, pw) {
+  const key = Utilities.newBlob(pepper_() + String(salt)).getBytes();
+  let h = Utilities.newBlob(String(pw)).getBytes();
+  for (let i = 0; i < HASH_ROUNDS; i++) h = Utilities.computeHmacSha256Signature(h, key);
+  return 'v2$' + hex_(h);
+}
+function safeEq_(a, b) {
+  a = String(a); b = String(b);
+  if (a.length !== b.length) return false;
+  let r = 0;
+  for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return r === 0;
+}
+function verifyPw_(salt, stored, pw) {
+  stored = String(stored || '');
+  if (stored.indexOf('v2$') === 0) return { ok: safeEq_(hashV2_(salt, pw), stored), legacy: false };
+  return { ok: safeEq_(legacyHash_(salt, pw), stored), legacy: true };
+}
+
+function sk_(token) {
+  return 't_' + hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token, Utilities.Charset.UTF_8)).slice(0, 40);
+}
+function newToken_() {
+  const key = Utilities.newBlob(pepper_()).getBytes();
+  const msg = Utilities.newBlob(Utilities.getUuid() + Utilities.getUuid() + Date.now() + Math.random()).getBytes();
+  return hex_(Utilities.computeHmacSha256Signature(msg, key));
+}
+function newSession_(user) {
+  const token = newToken_(), now = Date.now();
+  CacheService.getScriptCache().put(sk_(token), JSON.stringify(Object.assign({}, user, { c: now, l: now })), SESSION_MAX_SEC);
+  return token;
+}
+function invalidate_(id) {
+  CacheService.getScriptCache().put('rv_' + String(id).toLowerCase(), String(Date.now()), SESSION_MAX_SEC);
+}
+function throttle_(key, max, sec) {
+  const c = CacheService.getScriptCache(), now = Date.now();
+  let o = null;
+  try { o = JSON.parse(c.get(key) || 'null'); } catch (e) {}
+  if (!o || now - o.s > sec * 1000) o = { n: 0, s: now };
+  o.n++;
+  c.put(key, JSON.stringify(o), sec);
+  if (o.n > max) U_('Terlalu banyak permintaan. Coba lagi sebentar.');
+}
+
+function auth_(token, opt) {
+  opt = opt || {};
+  if (!/^[0-9a-f]{64}$/.test(token)) U_('Sesi berakhir, silakan masuk lagi.', 'SESI_HABIS');
+  const c = CacheService.getScriptCache(), key = sk_(token);
+  const raw = c.get(key);
+  if (!raw) U_('Sesi berakhir, silakan masuk lagi.', 'SESI_HABIS');
+  const s = JSON.parse(raw), now = Date.now();
+  const rv = c.get('rv_' + String(s.id).toLowerCase());
+  if (now - s.l > IDLE_MS || now - s.c >= SESSION_MAX_SEC * 1000 || (rv && s.c < Number(rv))) {
+    c.remove(key); U_('Sesi berakhir, silakan masuk lagi.', 'SESI_HABIS');
+  }
+  throttle_('rl_' + key.slice(2, 16), 150, 60);
+  s.l = now;
+  c.put(key, JSON.stringify(s), Math.max(60, Math.floor((s.c + SESSION_MAX_SEC * 1000 - now) / 1000)));
+  if (s.mustChange && !opt.allowMustChange) U_('Ganti password bawaan terlebih dahulu.', 'GANTI_PASSWORD');
+  return s;
+}
+function admin_(token) {
+  const s = auth_(token);
+  if (s.role !== 'Admin') { audit_(s.id, 'AKSES_DITOLAK', 'Mencoba fungsi admin', 'GAGAL'); U_('Akses khusus Admin'); }
+  return s;
+}
+function pubUser_(s) {
+  return { id: s.id, nama: s.nama, unit: s.unit, role: s.role, superAdmin: !!s.superAdmin, mustChange: !!s.mustChange };
+}
+
+/* ===================== AUDIT ===================== */
+function audit_(user, aksi, detail, hasil) {
+  try {
+    append_(SH.LOG, {
+      'Waktu': fmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'),
+      'Pengguna': txt_(user, 40, ''),
+      'Aksi': aksi,
+      'Detail': String(detail || '').replace(/[\r\n]+/g, ' ').slice(0, 300),
+      'Hasil': hasil || 'OK'
+    });
+  } catch (e) { console.error(e); }
+}
+
+/* ===================== AKUN ADMIN UTAMA ===================== */
+function getAdmin_() {
+  const p = PropertiesService.getScriptProperties();
+  let u = p.getProperty('ADMIN_USER'), s = p.getProperty('ADMIN_SALT'), h = p.getProperty('ADMIN_HASH');
+  if (!u || !s || !h) {
+    u = DEFAULT_ADMIN_USER; s = Utilities.getUuid(); h = hashV2_(s, DEFAULT_ADMIN_PASS);
+    p.setProperties({ ADMIN_USER: u, ADMIN_SALT: s, ADMIN_HASH: h, ADMIN_DEF: '1' });
+  }
+  return { user: u, salt: s, hash: h };
+}
+function setAdmin_(user, pw, isDefault) {
+  const s = Utilities.getUuid();
+  PropertiesService.getScriptProperties().setProperties({
+    ADMIN_USER: user, ADMIN_SALT: s, ADMIN_HASH: hashV2_(s, pw), ADMIN_DEF: isDefault ? '1' : '0'
+  });
+}
+
+/* ===================== HANDLER: LOGIN / SESI ===================== */
+function hLogin_(_t, a) {
+  const GENERIC = 'ID/username atau password salah.';
+  const LOCKED = 'Terlalu banyak percobaan gagal. Coba lagi dalam 15 menit.';
+  const id = String(a[0] || '').trim().slice(0, 40), pw = String(a[1] || '').slice(0, 128);
+  if (!id || !pw) U_(GENERIC);
+  const c = CacheService.getScriptCache(), fk = 'f_' + id.toLowerCase();
+  const fails = Number(c.get(fk) || 0);
+  if (fails >= MAX_FAIL) { audit_(id, 'LOGIN_TERKUNCI', 'Percobaan saat akun terkunci', 'GAGAL'); Utilities.sleep(800); U_(LOCKED); }
+
+  const adm = getAdmin_();
+  let kind = null, rec = null, salt = '', hash = '';
+  if (id.toLowerCase() === adm.user.toLowerCase()) { kind = 'admin'; salt = adm.salt; hash = adm.hash; }
+  else {
+    const s = table_(SH.STAF).rows.find(r => String(r['ID Pegawai']).trim().toLowerCase() === id.toLowerCase());
+    if (s && s['Aktif'] === 'Aktif') { kind = 'staf'; rec = s; salt = s['Salt PIN']; hash = s['Hash PIN']; }
+  }
+  let v = { ok: false, legacy: false };
+  if (kind) v = verifyPw_(salt, hash, pw); else hashV2_('dummy-salt', pw);
+
+  if (!v.ok) {
+    const n = fails + 1;
+    c.put(fk, String(n), LOCK_SEC);
+    Utilities.sleep(500 + Math.floor(Math.random() * 500));
+    audit_(id, 'LOGIN_GAGAL', 'Percobaan ke-' + n, 'GAGAL');
+    U_(n >= MAX_FAIL ? LOCKED : GENERIC);
+  }
+  c.remove(fk);
+
+  let user;
+  if (kind === 'admin') {
+    const isDef = pw === DEFAULT_ADMIN_PASS;
+    if (v.legacy) setAdmin_(adm.user, pw, isDef);
+    else if (isDef) PropertiesService.getScriptProperties().setProperty('ADMIN_DEF', '1');
+    user = { id: adm.user, nama: 'Administrator', unit: '-', role: 'Admin', superAdmin: true };
+    if (isDef) user.mustChange = true;
+  } else {
+    if (v.legacy) {
+      const ns = Utilities.getUuid();
+      update_(SH.STAF, rec._row, { 'Salt PIN': ns, 'Hash PIN': hashV2_(ns, pw) });
+    }
+    const rawRole = String(rec['Peran'] || '').trim().toUpperCase();
+    const role = rawRole === 'ADMIN' ? 'Admin' : (rawRole === 'PIMPINAN' ? 'PIMPINAN' : 'Staf');
+    user = { id: String(rec['ID Pegawai']).trim(), nama: rec['Nama'], unit: rec['Unit Kerja'], role: role };
+  }
+  const token = newSession_(user);
+  audit_(user.id, 'LOGIN', 'Berhasil' + (v.legacy ? ' (hash ditingkatkan)' : ''), 'OK');
+  return { token: token, user: pubUser_(user) };
+}
+
+function hLogout_(token) {
+  if (/^[0-9a-f]{64}$/.test(token)) CacheService.getScriptCache().remove(sk_(token));
+  return true;
+}
+function hMe_(token) { return pubUser_(auth_(token, { allowMustChange: true })); }
+
+/* ===================== PENGATURAN PUSAT (KOTA MBAY) & 3 SESI ===================== */
+function appCfgMap_() {
+  const map = {};
+  table_(SH.SET).rows.forEach(r => {
+    const k = String(r['Kunci'] || '').trim().toUpperCase();
+    if (k) map[k] = { row: r._row, val: String(r['Nilai'] || '').trim(), ket: String(r['Keterangan'] || '') };
+  });
+  return map;
+}
+
+function hGetAppCfg_(token) {
+  admin_(token);
+  const m = appCfgMap_();
+  const g = (k, def) => (m[k] && m[k].val !== '' ? m[k].val : def);
+  return {
+    lat: g('OFFICE_LATITUDE', '-8.560709'),
+    lng: g('OFFICE_LONGITUDE', '121.267760'),
+    radius: g('OFFICE_RADIUS_METERS', '35'),
+    mbayRadius: g('MBAY_RADIUS_METERS', '2000'),
+    s1: g('SESSION_1_DEADLINE', g('OFFICE_DEADLINE', '08:00')),
+    s2: g('SESSION_2_DEADLINE', '13:00'),
+    s3: g('SESSION_3_DEADLINE', '22:00'),
+    fieldMax: g('FIELD_SESI1_MAX_DEADLINE', '11:00')
+  };
+}
+
+function hSaveAppCfg_(token, a) {
+  const me = admin_(token), d = a[0] || {};
+  const lat = numCoord_(d.lat), lng = numCoord_(d.lng);
+  const radius = Number(d.radius), mbayRadius = Number(d.mbayRadius);
+  if (!isFinite(lat) || lat < -90 || lat > 90 || !isFinite(lng) || lng < -180 || lng > 180) {
+    U_('Koordinat pusat Kota Mbay tidak valid');
+  }
+  if (!isFinite(radius) || radius < 5 || radius > 5000) U_('Radius kantor pusat harus 5 - 5000 meter');
+  if (!isFinite(mbayRadius) || mbayRadius < 100 || mbayRadius > 50000) U_('Radius Kota Mbay harus 100 - 50000 meter');
+  const hhmm = (v, label) => {
+    const s = String(v || '').trim();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) U_(label + ' tidak valid (format HH:MM)');
+    return s;
+  };
+  const s1 = hhmm(d.s1, 'Batas Sesi 1');
+  const s2 = hhmm(d.s2, 'Batas Sesi 2');
+  const s3 = hhmm(d.s3, 'Batas Sesi 3');
+  const fmax = hhmm(d.fieldMax, 'Maksimal lapangan Sesi 1');
+
+  const entries = [
+    ['OFFICE_LATITUDE', String(lat), 'Latitude titik Kantor Pusat (Mbay)'],
+    ['OFFICE_LONGITUDE', String(lng), 'Longitude titik Kantor Pusat (Mbay)'],
+    ['OFFICE_RADIUS_METERS', String(Math.round(radius)), 'Radius absen kantor pusat (meter)'],
+    ['OFFICE_DEADLINE', s1, 'Batas akhir Sesi 1 (format HH:mm)'],
+    ['MBAY_RADIUS_METERS', String(Math.round(mbayRadius)), 'Radius acuan Kota Mbay untuk Sesi 1 lapangan (meter)'],
+    ['SESSION_1_DEADLINE', s1, 'Batas akhir Sesi 1 Pagi (HH:mm)'],
+    ['SESSION_2_DEADLINE', s2, 'Batas akhir Sesi 2 Siang (HH:mm)'],
+    ['SESSION_3_DEADLINE', s3, 'Batas akhir Sesi 3 Sore (HH:mm)'],
+    ['FIELD_SESI1_MAX_DEADLINE', fmax, 'Batas maksimal perpanjangan Sesi 1 lapangan (HH:mm)']
+  ];
+  return withLock_(() => {
+    const m = appCfgMap_();
+    entries.forEach(([k, val, ket]) => {
+      if (m[k]) update_(SH.SET, m[k].row, { 'Nilai': val });
+      else append_(SH.SET, { 'Kunci': k, 'Nilai': val, 'Keterangan': ket });
+    });
+    audit_(me.id, 'APP_CFG_UBAH', 'Mbay=' + Math.round(mbayRadius) + 'm, S1=' + s1 + ', Max=' + fmax, 'OK');
+    return { ok: true };
+  });
+}
+
+/* ===================== HANDLER: TUGAS ===================== */
+function mapTugas_(r) {
+  return {
+    id: r['ID Tugas'],
+    idPegawai: r['ID Pegawai'],
+    nama: r['Nama'] || r['Nama Staf'] || '',
+    judul: r['Judul Tugas'] || r['Judul'] || '',
+    deskripsi: r['Deskripsi'] || '',
+    lokasi: r['Lokasi'] || '',
+    tenggat: r['Tenggat'] || '',
+    status: r['Status'] || 'Belum',
+    dibuat: r['Dibuat'] || r['Dibuat Pada'] || '',
+    laporan: r['Laporan Pelaksanaan'] || ''
+  };
+}
+
+function hListTugas_(token) {
+  const s = auth_(token);
+  let rows = table_(SH.TUGAS).rows.filter(r =>
+    String(r['ID Tugas'] || '').trim() !== '' ||
+    String(r['ID Pegawai'] || '').trim() !== '' ||
+    String(r['Judul Tugas'] || r['Judul'] || '').trim() !== ''
+  );
+  if (s.role !== 'Admin' && s.role !== 'PIMPINAN') {
+    rows = rows.filter(r => String(r['ID Pegawai'] || '').trim().toLowerCase() === String(s.id).trim().toLowerCase());
+  }
+  return rows.map(mapTugas_).reverse().slice(0, 1000);
+}
+
+function hSaveTugas_(token, a) {
+  const me = admin_(token), d = a[0] || {};
+  const judul = txt_(d.judul, 100, 'Judul tugas', true);
+  const desk = txt_(d.deskripsi, 500, 'Deskripsi', false, true);
+  const lok = txt_(d.lokasi, 60, 'Lokasi');
+  const tenggat = dt_(d.tenggat);
+  if (!String(d.idPegawai || '').trim()) U_('Pilih staf terlebih dahulu (pastikan ada staf aktif)');
+  const idp = idv_(d.idPegawai);
+  if (STATUS_TUGAS.indexOf(d.status) < 0) U_('Status tugas tidak valid');
+  const idTugas = d.id ? String(d.id).trim() : '';
+  if (idTugas && !/^[A-Za-z0-9_-]{6,64}$/.test(idTugas)) U_('ID tugas tidak valid');
+
+  return withLock_(() => {
+    const staf = table_(SH.STAF).rows.find(r => String(r['ID Pegawai'] || '').trim().toLowerCase() === idp.toLowerCase());
+    if (!staf) U_('Pilih staf yang valid');
+
+    const nowStr = fmt_(new Date(), 'yyyy-MM-dd HH:mm:ss');
+    const obj = {
+      'ID Pegawai': String(staf['ID Pegawai']).trim(),
+      'Nama': staf['Nama'],
+      'Nama Staf': staf['Nama'],
+      'Judul Tugas': judul,
+      'Judul': judul,
+      'Deskripsi': desk,
+      'Lokasi': lok,
+      'Tenggat': tenggat,
+      'Status': d.status
+    };
+
+    if (idTugas) {
+      const ex = table_(SH.TUGAS).rows.find(r => String(r['ID Tugas']).trim() === idTugas);
+      if (!ex) U_('Tugas tidak ditemukan');
+      update_(SH.TUGAS, ex._row, obj);
+    } else {
+      obj['ID Tugas'] = 'T' + fmt_(new Date(), 'yyMMddHHmmss') + Math.floor(Math.random() * 90 + 10);
+      obj['Dibuat'] = nowStr;
+      obj['Dibuat Pada'] = nowStr;
+      obj['ID Pimpinan'] = me.id;
+      obj['Nama Pimpinan'] = me.nama;
+      append_(SH.TUGAS, obj);
+    }
+    return { ok: true };
+  });
+}
+
+function hSetStatus_(token, a) {
+  const s = auth_(token), idTugas = String(a[0] || '').trim(), status = String(a[1] || '');
+  if (STATUS_TUGAS.indexOf(status) < 0) U_('Status tidak valid');
+  return withLock_(() => {
+    const ex = table_(SH.TUGAS).rows.find(r => String(r['ID Tugas']).trim() === idTugas);
+    if (!ex) U_('Tugas tidak ditemukan');
+    if (s.role !== 'Admin' && s.role !== 'PIMPINAN' && String(ex['ID Pegawai']).trim().toLowerCase() !== String(s.id).trim().toLowerCase()) {
+      audit_(s.id, 'AKSES_DITOLAK', 'Ubah status tugas orang lain', 'GAGAL');
+      U_('Bukan tugas Anda');
+    }
+    const nowStr = fmt_(new Date(), 'yyyy-MM-dd HH:mm:ss');
+    const upd = { 'Status': status };
+    if ((status === 'Proses' || status === 'Diterima') && !ex['Diterima Pada']) upd['Diterima Pada'] = nowStr;
+    if ((status === 'Dilaksanakan' || status === 'Selesai') && !ex['Dilaksanakan Pada']) upd['Dilaksanakan Pada'] = nowStr;
+    if (status === 'Terverifikasi' && !ex['Diverifikasi Pada']) {
+      upd['Diverifikasi Pada'] = nowStr;
+      upd['ID Verifikator'] = s.id;
+      upd['Nama Verifikator'] = s.nama;
+    }
+    update_(SH.TUGAS, ex._row, upd);
+    return { ok: true };
+  });
+}
+
+function hDelTugas_(token, a) {
+  const me = admin_(token), idTugas = String(a[0] || '').trim();
+  return withLock_(() => {
+    const ex = table_(SH.TUGAS).rows.find(r => String(r['ID Tugas']).trim() === idTugas);
+    if (!ex) U_('Tugas tidak ditemukan');
+    ss_().getSheetByName(SH.TUGAS).deleteRow(ex._row);
+    audit_(me.id, 'TUGAS_HAPUS', idTugas + ' / ' + (ex['Judul Tugas'] || ex['Judul'] || ''), 'OK');
+    return { ok: true };
+  });
+}
+
+/* ===================== HANDLER: ABSENSI (WEB + MOBILE) ===================== */
+function haversine_(lat1, lng1, lat2, lng2) {
+  const R = 6371000, rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function isAbsHadir_(jenis) {
+  return ['Masuk', 'Kantor', 'Lapangan', 'office', 'field'].indexOf(String(jenis || '')) >= 0;
+}
+function isAbsPulang_(jenis, sesi) {
+  return String(jenis || '') === 'Pulang' || String(sesi || '').indexOf('Sesi 3') >= 0;
+}
+
+function mapAbs_(r, locs) {
+  const rawJenis = r['Jenis'] || r['Jenis Absensi'] || '';
+  const jenis = rawJenis === 'office' ? 'Kantor' : (rawJenis === 'field' ? 'Lapangan' : rawJenis);
+  const sesi = r['Sesi'] || '';
+  const lat = parseFloat(r['Latitude']), lng = parseFloat(r['Longitude']);
+  let lokasi = r['Lokasi Terdekat'] || '', jarak = r['Jarak (m)'] || '', status = r['Status Lokasi'] || '';
+
+  if ((!lokasi || !status) && isFinite(lat) && isFinite(lng)) {
+    const list = Array.isArray(locs) ? locs : lokasi_();
+    let nearest = null, dist = null;
+    list.forEach(l => {
+      const d = haversine_(lat, lng, l.lat, l.lng);
+      if (dist === null || d < dist) { dist = d; nearest = l; }
+    });
+    if (rawJenis === 'field' || jenis === 'Lapangan') {
+      if (!lokasi) lokasi = nearest ? nearest.nama : 'Lapangan';
+      if (!jarak && dist !== null) jarak = String(Math.round(dist));
+      if (!status) status = 'Lapangan';
+    } else if (nearest) {
+      if (!lokasi) lokasi = nearest.nama;
+      if (!jarak) jarak = String(Math.round(dist));
+      if (!status) status = dist <= nearest.radius ? 'Di Lokasi' : 'Di Luar Area';
+    } else {
+      lokasi = lokasi || '-';
+      status = status || 'Belum ada lokasi terdaftar';
+    }
+  }
+
+  let foto = [];
+  const rawFoto = r['Tautan Foto Drive (JSON)'];
+  if (rawFoto) {
+    try {
+      const parsed = JSON.parse(rawFoto);
+      if (Array.isArray(parsed)) foto = parsed.filter(u => /^https:\/\//i.test(String(u || '')));
+    } catch (e) {}
+  }
+
+  return {
+    waktu: r['Waktu'],
+    id: r['ID Pegawai'],
+    nama: r['Nama'],
+    jenis: jenis,
+    sesi: sesi,
+    lat: lat,
+    lng: lng,
+    akurasi: r['Akurasi (m)'],
+    lokasi: lokasi || '-',
+    jarak: jarak,
+    status: status || '-',
+    foto: foto
+  };
+}
+
+function hListAbsensi_(token, a) {
+  const s = auth_(token);
+  const dari = dt_(a[0]), sampai = dt_(a[1]);
+  const idf = a[2] ? idv_(a[2]) : '';
+  let rows = table_(SH.ABS).rows;
+  if (s.role !== 'Admin') rows = rows.filter(r => String(r['ID Pegawai']).trim().toLowerCase() === String(s.id).trim().toLowerCase());
+  else if (idf) rows = rows.filter(r => String(r['ID Pegawai']).trim().toLowerCase() === idf.toLowerCase());
+  if (dari) rows = rows.filter(r => String(r['Waktu'] || '').substr(0, 10) >= dari);
+  if (sampai) rows = rows.filter(r => String(r['Waktu'] || '').substr(0, 10) <= sampai);
+  rows.sort((x, y) => (x['Waktu'] < y['Waktu'] ? 1 : -1));
+  const locs = lokasi_();
+  return rows.slice(0, 500).map(r => mapAbs_(r, locs));
+}
+
+function hAbsenSaya_(token) {
+  const s = auth_(token), today = fmt_(new Date(), 'yyyy-MM-dd'), locs = lokasi_();
+  const rows = table_(SH.ABS).rows
+    .filter(r => String(r['ID Pegawai']).trim().toLowerCase() === String(s.id).trim().toLowerCase() && String(r['Waktu'] || '').indexOf(today) === 0)
+    .sort((x, y) => (x['Waktu'] < y['Waktu'] ? -1 : 1)).map(r => mapAbs_(r, locs));
+  return {
+    masuk: rows.find(r => isAbsHadir_(r.jenis)) || null,
+    pulang: rows.slice().reverse().find(r => isAbsPulang_(r.jenis, r.sesi)) || null
+  };
+}
+
+/* ===================== HANDLER: MONITORING & KEAMANAN ===================== */
+function hMonitor_(token) {
+  admin_(token);
+  const today = fmt_(new Date(), 'yyyy-MM-dd'), locs = lokasi_();
+  const staf = table_(SH.STAF).rows.filter(r => r['Aktif'] === 'Aktif');
+  const abs = table_(SH.ABS).rows.filter(r => String(r['Waktu'] || '').indexOf(today) === 0)
+    .sort((x, y) => (x['Waktu'] < y['Waktu'] ? -1 : 1));
+  const tugas = table_(SH.TUGAS).rows;
+  const list = staf.map(s => {
+    const id = String(s['ID Pegawai']).trim();
+    const mine = abs.filter(r => String(r['ID Pegawai']).trim().toLowerCase() === id.toLowerCase()).map(r => mapAbs_(r, locs));
+    const masuk = mine.find(r => isAbsHadir_(r.jenis)), last = mine.length ? mine[mine.length - 1] : null;
+    return {
+      id: id, nama: s['Nama'], unit: s['Unit Kerja'], masuk: masuk ? masuk.waktu : '',
+      terakhir: last ? (last.sesi ? last.jenis + ' · ' + last.sesi : last.jenis) : '',
+      waktu: last ? last.waktu : '',
+      lat: last && isFinite(last.lat) ? last.lat : null, lng: last && isFinite(last.lng) ? last.lng : null,
+      lokasi: last ? last.lokasi : '', jarak: last ? last.jarak : '', status: last ? last.status : 'Belum Absen'
+    };
+  });
+  const stat = {
+    totalStaf: staf.length,
+    hadir: list.filter(x => x.masuk).length,
+    belumAbsen: list.filter(x => !x.masuk).length,
+    diLuar: list.filter(x => x.status === 'Di Luar Area').length,
+    tugasBelum: tugas.filter(t => ['Belum', 'Diberikan'].indexOf(t['Status'] || 'Belum') >= 0).length,
+    tugasProses: tugas.filter(t => ['Proses', 'Diterima', 'Dilaksanakan'].indexOf(t['Status']) >= 0).length,
+    tugasSelesai: tugas.filter(t => ['Selesai', 'Terverifikasi'].indexOf(t['Status']) >= 0).length,
+    tugasTerlambat: tugas.filter(t => ['Selesai', 'Terverifikasi'].indexOf(t['Status']) < 0 && t['Tenggat'] && String(t['Tenggat']).substr(0, 10) < today).length
+  };
+  return { stat: stat, monitor: list, lokasi: locs, tanggal: today };
+}
+
+function hKeamanan_(token) {
+  admin_(token);
+  const cut = fmt_(new Date(Date.now() - 86400000), 'yyyy-MM-dd HH:mm:ss');
+  const rec = table_(SH.LOG).rows.filter(r => String(r['Waktu'] || '') >= cut);
+  const cnt = k => rec.filter(r => r['Aksi'] === k).length;
+  const legacy = table_(SH.STAF).rows.filter(r => String(r['Hash PIN']).indexOf('v2$') !== 0).length;
+  const adminDef = PropertiesService.getScriptProperties().getProperty('ADMIN_DEF') === '1';
+  return {
+    sukses: cnt('LOGIN'), gagal: cnt('LOGIN_GAGAL'), terkunci: cnt('LOGIN_TERKUNCI'), ditolak: cnt('AKSES_DITOLAK'), legacy: legacy,
+    cek: [
+      { ok: !adminDef, t: 'Password admin utama sudah diganti dari bawaan' },
+      { ok: legacy === 0, t: legacy === 0 ? 'Semua PIN staf memakai hash versi baru' : legacy + ' staf masih memakai hash lama (otomatis ditingkatkan saat staf login; sebaiknya reset PIN-nya)' },
+      { ok: true, t: 'Sesi berakhir otomatis setelah 30 menit tidak aktif' },
+      { ok: true, t: 'Akun terkunci 15 menit setelah 5 kali salah' }
+    ]
+  };
+}
+
+function hListLog_(token) {
+  admin_(token);
+  return table_(SH.LOG).rows.reverse().slice(0, 200).map(r => ({
+    waktu: r['Waktu'], user: r['Pengguna'], aksi: r['Aksi'], detail: r['Detail'], hasil: r['Hasil']
+  }));
+}
+
+/* ===================== HANDLER: UBAH AKUN / PIN ===================== */
+function hUbahAkun_(token, a) {
+  const s = auth_(token, { allowMustChange: true });
+  if (!s.superAdmin) U_('Hanya akun admin utama yang dapat mengubah username/password');
+  throttle_('ua_' + s.id.toLowerCase(), 5, 600);
+  const lama = String(a[0] || ''), userBaru = String(a[1] || '').trim(), passBaru = String(a[2] || '');
+  const adm = getAdmin_();
+  if (!verifyPw_(adm.salt, adm.hash, lama).ok) { audit_(s.id, 'UBAH_AKUN', 'Password lama salah', 'GAGAL'); U_('Password lama salah'); }
+  if (!/^[A-Za-z0-9_.-]{3,30}$/.test(userBaru)) U_('Username 3-30 karakter (huruf, angka, titik, strip, garis bawah)');
+  pwOk_(passBaru, userBaru);
+  if (table_(SH.STAF).rows.some(r => String(r['ID Pegawai']).toLowerCase() === userBaru.toLowerCase())) U_('Username bentrok dengan ID Pegawai yang sudah ada');
+  setAdmin_(userBaru, passBaru, false);
+  invalidate_(adm.user);
+  CacheService.getScriptCache().remove(sk_(token));
+  const user = { id: userBaru, nama: 'Administrator', unit: '-', role: 'Admin', superAdmin: true };
+  const nt = newSession_(user);
+  audit_(userBaru, 'UBAH_AKUN', 'Username/password admin diganti', 'OK');
+  return { token: nt, user: pubUser_(user) };
+}
+
+function hUbahPin_(token, a) {
+  const s = auth_(token);
+  if (s.superAdmin) U_('Gunakan menu Ubah Akun untuk akun admin utama');
+  throttle_('up_' + s.id, 5, 600);
+  const lama = String(a[0] || ''), baru = String(a[1] || '');
+  pinOk_(baru);
+  if (lama === baru) U_('PIN baru harus berbeda dari PIN lama');
+  return withLock_(() => {
+    const rec = table_(SH.STAF).rows.find(r => String(r['ID Pegawai']).trim().toLowerCase() === String(s.id).trim().toLowerCase());
+    if (!rec || !verifyPw_(rec['Salt PIN'], rec['Hash PIN'], lama).ok) { audit_(s.id, 'UBAH_PIN', 'PIN lama salah', 'GAGAL'); U_('PIN lama salah'); }
+    const ns = Utilities.getUuid();
+    update_(SH.STAF, rec._row, { 'Salt PIN': ns, 'Hash PIN': hashV2_(ns, baru) });
+    invalidate_(s.id);
+    CacheService.getScriptCache().remove(sk_(token));
+    const user = { id: s.id, nama: s.nama, unit: s.unit, role: s.role };
+    const nt = newSession_(user);
+    audit_(s.id, 'UBAH_PIN', 'PIN diganti sendiri', 'OK');
+    return { token: nt, user: pubUser_(user) };
+  });
+}
+
+/* ===================== PETA RUTE ===================== */
+const ROUTES_ = {
+  login: hLogin_, logout: hLogout_, me: hMe_, monitor: hMonitor_,
+  listStaf: (t, a) => hListStaf_(t, a), saveStaf: (t, a) => hSaveStaf_(t, a),
+  listLokasi: (t, a) => hListLokasi_(t, a), saveLokasi: (t, a) => hSaveLokasi_(t, a), delLokasi: (t, a) => hDelLokasi_(t, a),
+  getAppCfg: hGetAppCfg_, saveAppCfg: hSaveAppCfg_,
+  listTugas: hListTugas_, saveTugas: hSaveTugas_, setStatus: hSetStatus_, delTugas: hDelTugas_,
+  absen: (t, a) => hAbsen_(t, a), absenSaya: hAbsenSaya_, listAbsensi: hListAbsensi_,
+  ubahAkun: hUbahAkun_, ubahPin: hUbahPin_, keamanan: hKeamanan_, listLog: hListLog_,
+  cabang: (t, a) => hCabang_(t, a),
+  kinerja: (t, a) => hKinerja_(t, a), kinerjaSimpan: (t, a) => hKinerjaSimpan_(t, a),
+  kinerjaSaya: (t, a) => hKinerjaSaya_(t, a), kinerjaCfg: (t, a) => hKinerjaCfg_(t, a),
+  kinerjaCfgSimpan: (t, a) => hKinerjaCfgSimpan_(t, a),
+  analisisBulanan: (t, a) => hAnalisisBulanan_(t, a)
+};
+
