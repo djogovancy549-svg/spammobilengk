@@ -183,7 +183,8 @@ data class AttendanceRecord(
     val photoLinks: List<String> = emptyList(),
     val session: String? = null,
     val locationName: String? = null,
-    val locationStatus: String? = null
+    val locationStatus: String? = null,
+    val distanceMeters: Double? = null
 )
 
 data class FieldSession1DeadlineInfo(
@@ -339,6 +340,15 @@ data class StaffPerformance(
     val weightLocation: Int = 15,
     val weightCheckout: Int = 10,
     val weightTasks: Int = 20,
+    val thresholdGood: Double = 85.0,
+    val thresholdMedium: Double = 70.0,
+    val thresholdPoor: Double = 55.0,
+    val descGood: String = "Kinerja sesuai harapan. Gaji dibayarkan normal.",
+    val descMedium: String = "Perlu peningkatan. Gaji dibayarkan normal dan dipantau atasan.",
+    val descPoor: String = "Penundaan penerimaan gaji sampai evaluasi dan pembinaan selesai.",
+    val descCritical: String = "Penundaan penerimaan gaji dan pemanggilan pembinaan (Surat Peringatan).",
+    val previousScore: Double? = null,
+    val previousAttendancePct: Double? = null,
     val hasRowData: Boolean = true
 )
 

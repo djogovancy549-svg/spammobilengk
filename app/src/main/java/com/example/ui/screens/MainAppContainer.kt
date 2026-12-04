@@ -720,6 +720,7 @@ fun MainAppContainer() {
                 )
                 3 -> HistoryScreen(
                     records = records,
+                    officeConfig = officeConfig,
                     isLoading = loadingAttendance,
                     onOpenMenu = openDrawer,
                     onRefresh = {

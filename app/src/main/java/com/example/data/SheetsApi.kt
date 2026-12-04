@@ -4,6 +4,8 @@ import android.util.Base64
 import com.example.model.*
 import com.example.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
@@ -48,7 +50,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbyiUYVRgKD9JNIwJkX9YoupDinEaeOwQoUfK5QnjVzOg89m_WhsbOT0IMzV0d78Jsj1/exec"
+            "https://script.google.com/macros/s/AKfycbzrcUH3b8Qtlag0yM5C44YOzkeq21t5v6FsGjvg4hLxW3QUrc9TZGDurZT3Ri45wx0Q/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -198,6 +200,10 @@ class SheetsApi {
                 AttendanceType.office
             }
 
+            val rawDist = obj.optNullableDouble("jarak")
+                ?: obj.optNullableDouble("distance")
+                ?: obj.optNullableString("jarak")?.toDoubleOrNull()
+
             list.add(
                 AttendanceRecord(
                     id = obj.optString("id").ifBlank { "${time.time}_$i" },
@@ -211,8 +217,9 @@ class SheetsApi {
                     accuracy = (obj.optNullableDouble("accuracy") ?: obj.optNullableDouble("akurasi"))?.toFloat(),
                     photoLinks = links,
                     session = session,
-                    locationName = obj.optNullableString("lokasi"),
-                    locationStatus = obj.optNullableString("status")
+                    locationName = obj.optNullableString("lokasi") ?: obj.optNullableString("locationName"),
+                    locationStatus = obj.optNullableString("status") ?: obj.optNullableString("locationStatus"),
+                    distanceMeters = rawDist
                 )
             )
         }
@@ -586,7 +593,23 @@ class SheetsApi {
         }
     }
 
-    suspend fun getMyPerformance(token: String, period: String): StaffPerformance {
+    suspend fun getMyPerformance(token: String, period: String): StaffPerformance = coroutineScope {
+        val currentDeferred = async { fetchPerformancePeriod(token, period) }
+        val prevPeriod = previousMonthPeriod(period)
+        val prevDeferred = async {
+            if (prevPeriod != null) runCatching { fetchPerformancePeriod(token, prevPeriod) }.getOrNull() else null
+        }
+
+        val current = currentDeferred.await()
+        val prev = prevDeferred.await()
+        val hasPrev = prev != null && prev.hasRowData && prev.workingDays > 0
+        current.copy(
+            previousScore = if (hasPrev) prev!!.score else null,
+            previousAttendancePct = if (hasPrev) prev!!.attendancePct else null
+        )
+    }
+
+    private suspend fun fetchPerformancePeriod(token: String, period: String): StaffPerformance {
         val payload = JSONObject().apply {
             put("name", "kinerjaSaya")
             put("token", token)
@@ -597,6 +620,8 @@ class SheetsApi {
         val cfg = data.optJSONObject("cfg")
         val p = row?.optJSONObject("p")
         val bobot = cfg?.optJSONObject("bobot")
+        val ambang = cfg?.optJSONObject("ambang")
+        val ket = cfg?.optJSONObject("ket")
 
         return StaffPerformance(
             period = data.optString("periode", period),
@@ -624,8 +649,32 @@ class SheetsApi {
             weightLocation = bobot?.optInt("lokasi", 15) ?: 15,
             weightCheckout = bobot?.optInt("pulang", 10) ?: 10,
             weightTasks = bobot?.optInt("tugas", 20) ?: 20,
+            thresholdGood = ambang?.optDouble("baik", 85.0) ?: 85.0,
+            thresholdMedium = ambang?.optDouble("sedang", 70.0) ?: 70.0,
+            thresholdPoor = ambang?.optDouble("buruk", 55.0) ?: 55.0,
+            descGood = ket?.optString("Baik", "Kinerja sesuai harapan. Gaji dibayarkan normal.")
+                ?.ifBlank { "Kinerja sesuai harapan. Gaji dibayarkan normal." }
+                ?: "Kinerja sesuai harapan. Gaji dibayarkan normal.",
+            descMedium = ket?.optString("Sedang", "Perlu peningkatan. Gaji dibayarkan normal dan dipantau atasan.")
+                ?.ifBlank { "Perlu peningkatan. Gaji dibayarkan normal dan dipantau atasan." }
+                ?: "Perlu peningkatan. Gaji dibayarkan normal dan dipantau atasan.",
+            descPoor = ket?.optString("Buruk", "Penundaan penerimaan gaji sampai evaluasi dan pembinaan selesai.")
+                ?.ifBlank { "Penundaan penerimaan gaji sampai evaluasi dan pembinaan selesai." }
+                ?: "Penundaan penerimaan gaji sampai evaluasi dan pembinaan selesai.",
+            descCritical = ket?.optString("Kritis", "Penundaan penerimaan gaji dan pemanggilan pembinaan (Surat Peringatan).")
+                ?.ifBlank { "Penundaan penerimaan gaji dan pemanggilan pembinaan (Surat Peringatan)." }
+                ?: "Penundaan penerimaan gaji dan pemanggilan pembinaan (Surat Peringatan).",
             hasRowData = row != null
         )
+    }
+
+    private fun previousMonthPeriod(period: String): String? {
+        val parts = period.split("-")
+        val y = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+        val total = y * 12 + (m - 1) - 1
+        if (total < 2020 * 12) return null
+        return String.format(Locale.US, "%04d-%02d", total / 12, (total % 12) + 1)
     }
 
     suspend fun logout(token: String) {
