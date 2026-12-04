@@ -252,9 +252,11 @@ fun HomeScreen(
                                     text = currentSession?.label ?: "Di Luar Jam Sesi Aktif",
                                     style = TextStyle(color = DarkNavy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 )
+                                val officeLabel = officeConfig?.officeName ?: "Kantor Pusat (Mbay)"
                                 Text(
-                                    text = currentSession?.displayRange(officeConfig) ?: "Jadwal harian terbagi dalam 3 sesi",
-                                    style = TextStyle(color = MutedText, fontSize = 12.sp)
+                                    text = currentSession?.displayRange(officeConfig)
+                                        ?: "Acuan: $officeLabel • Sesi 1 lapangan maks ${officeConfig?.fieldSesi1MaxDeadline ?: "11:00"}",
+                                    style = TextStyle(color = MutedText, fontSize = 11.5.sp)
                                 )
                             }
                             Surface(

@@ -4,6 +4,7 @@ import android.util.Base64
 import com.example.model.*
 import com.example.security.SecurityUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
 import okhttp3.MediaType.Companion.toMediaType
@@ -47,7 +48,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbyQ6463z90puo0fkULhXXtCxn8GjxVFFGCpv0e-oKdLWtHawSqZ9uPLf8DPUp3fTWKG/exec"
+            "https://script.google.com/macros/s/AKfycbyiUYVRgKD9JNIwJkX9YoupDinEaeOwQoUfK5QnjVzOg89m_WhsbOT0IMzV0d78Jsj1/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -114,6 +115,19 @@ class SheetsApi {
                 configJson.optNullableString("deadline3"),
                 fallback = defaultCfg.session3Deadline
             )
+            val officeName = configJson.optNullableString("officeName")
+                ?: defaultCfg.officeName
+            val isBranchOffice = configJson.optBoolean("isBranchOffice", false)
+            val mbayRadiusMeters = configJson.optNullableDouble("mbayRadiusMeters")
+                ?.takeIf { it > 0.0 }
+                ?: defaultCfg.mbayRadiusMeters
+            val branchFieldRadiusMeters = configJson.optNullableDouble("branchFieldRadiusMeters")
+                ?.takeIf { it > 0.0 }
+            val fieldSesi1MaxDeadline = pickValidDeadline(
+                configJson.optNullableString("fieldSesi1MaxDeadline"),
+                deadlinesObj?.optNullableString("fieldSession1Max"),
+                fallback = defaultCfg.fieldSesi1MaxDeadline
+            )
             OfficeAttendanceConfig(
                 latitude = configJson.optNullableDouble("latitude") ?: defaultCfg.latitude,
                 longitude = configJson.optNullableDouble("longitude") ?: defaultCfg.longitude,
@@ -121,7 +135,12 @@ class SheetsApi {
                 deadline = s1,
                 session1Deadline = s1,
                 session2Deadline = s2,
-                session3Deadline = s3
+                session3Deadline = s3,
+                officeName = officeName,
+                isBranchOffice = isBranchOffice,
+                mbayRadiusMeters = mbayRadiusMeters,
+                branchFieldRadiusMeters = branchFieldRadiusMeters,
+                fieldSesi1MaxDeadline = fieldSesi1MaxDeadline
             )
         } else {
             defaultCfg
@@ -633,24 +652,29 @@ class SheetsApi {
         return envelope.optJSONArray("data") ?: JSONArray()
     }
 
-    private suspend fun executePost(payload: JSONObject): JSONObject =
-        withContext(Dispatchers.IO) {
-            val body = payload.toString().toRequestBody(jsonMediaType)
-            val request = Request.Builder()
-                .url(SERVER_URL)
-                .post(body)
-                .header("Accept", "application/json")
-                .build()
+    private suspend fun executePost(payload: JSONObject): JSONObject {
+        val maxAttempts = 3
+        for (attempt in 1..maxAttempts) {
+            val (statusCode, responseBody) = withContext(Dispatchers.IO) {
+                val body = payload.toString().toRequestBody(jsonMediaType)
+                val request = Request.Builder()
+                    .url(SERVER_URL)
+                    .post(body)
+                    .header("Accept", "application/json")
+                    .build()
 
-            val responseBody: String
-            val statusCode: Int
-            try {
-                client.newCall(request).execute().use { response ->
-                    statusCode = response.code
-                    responseBody = response.body?.string().orEmpty()
+                try {
+                    client.newCall(request).execute().use { response ->
+                        response.code to response.body?.string().orEmpty()
+                    }
+                } catch (_: IOException) {
+                    throw ApiException("Gagal menghubungi server aman. Periksa koneksi internet Anda.")
                 }
-            } catch (_: IOException) {
-                throw ApiException("Gagal menghubungi server aman. Periksa koneksi internet Anda.")
+            }
+
+            if ((statusCode == 429 || statusCode == 503) && attempt < maxAttempts) {
+                delay(700L * attempt + (0L..450L).random())
+                continue
             }
 
             val trimmed = responseBody.trim()
@@ -658,6 +682,9 @@ class SheetsApi {
                 throw ApiException("Server mengembalikan respons kosong (HTTP $statusCode).")
             }
             if (trimmed.startsWith("<")) {
+                if (statusCode == 429 || statusCode == 503) {
+                    throw ApiException("Server sedang sibuk melayani banyak pengguna. Coba kirim ulang beberapa detik lagi.")
+                }
                 throw ApiException(
                     "Server tidak mengembalikan JSON (HTTP $statusCode). Pastikan akses Web App diatur ke 'Anyone'."
                 )
@@ -681,8 +708,10 @@ class SheetsApi {
                 throw ApiException(errMsg)
             }
 
-            json
+            return json
         }
+        throw ApiException("Server sedang sibuk. Silakan coba lagi.")
+    }
 
     private fun parseServerDate(raw: String?): Date? {
         if (raw.isNullOrBlank()) return null

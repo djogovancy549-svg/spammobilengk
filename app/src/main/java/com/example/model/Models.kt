@@ -19,34 +19,70 @@ enum class AttendanceSession(
     second(2, "Sesi 2 (Siang)", "12:00", "13:00", "12:00 – 13:00 WITA"),
     third(3, "Sesi 3 (Sore)", "15:00", "22:00", "15:00 – 22:00 WITA");
 
-    fun displayRange(config: OfficeAttendanceConfig?): String {
-        val end = config?.deadlineFor(this)?.takeIf { it.isNotBlank() } ?: defaultDeadline
+    fun effectiveDeadline(
+        config: OfficeAttendanceConfig?,
+        type: AttendanceType = AttendanceType.office,
+        distanceMeters: Double? = null
+    ): String {
+        if (this == first && type == AttendanceType.field && config != null) {
+            return config.fieldSesi1DeadlineInfo(distanceMeters).deadline
+        }
+        return config?.deadlineFor(this)?.takeIf { it.isNotBlank() } ?: defaultDeadline
+    }
+
+    fun displayRange(
+        config: OfficeAttendanceConfig?,
+        type: AttendanceType = AttendanceType.office,
+        distanceMeters: Double? = null
+    ): String {
+        val end = effectiveDeadline(config, type, distanceMeters)
         return "$startTime – $end WITA"
     }
 
-    fun shortRange(config: OfficeAttendanceConfig?): String {
-        val end = config?.deadlineFor(this)?.takeIf { it.isNotBlank() } ?: defaultDeadline
+    fun shortRange(
+        config: OfficeAttendanceConfig?,
+        type: AttendanceType = AttendanceType.office,
+        distanceMeters: Double? = null
+    ): String {
+        val end = effectiveDeadline(config, type, distanceMeters)
         return "$startTime – $end"
     }
 
     fun startMinutes(): Int = parseMinutes(startTime) ?: 0
 
-    fun deadlineMinutes(config: OfficeAttendanceConfig?): Int =
-        parseMinutes(config?.deadlineFor(this)) ?: parseMinutes(defaultDeadline) ?: 0
+    fun deadlineMinutes(
+        config: OfficeAttendanceConfig?,
+        type: AttendanceType = AttendanceType.office,
+        distanceMeters: Double? = null
+    ): Int = parseMinutes(effectiveDeadline(config, type, distanceMeters))
+        ?: parseMinutes(defaultDeadline)
+        ?: 0
 
-    fun isWithinWindow(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): Boolean {
+    fun isWithinWindow(
+        hour: Int,
+        minute: Int,
+        config: OfficeAttendanceConfig? = null,
+        type: AttendanceType = AttendanceType.office,
+        distanceMeters: Double? = null
+    ): Boolean {
         val current = hour * 60 + minute
         val start = startMinutes()
-        val end = deadlineMinutes(config)
+        val end = deadlineMinutes(config, type, distanceMeters)
         return end >= start && current in start..end
     }
 
     companion object {
-        fun at(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): AttendanceSession? {
+        fun at(
+            hour: Int,
+            minute: Int,
+            config: OfficeAttendanceConfig? = null,
+            type: AttendanceType = AttendanceType.office,
+            distanceMeters: Double? = null
+        ): AttendanceSession? {
             val minutes = hour * 60 + minute
-            val d1 = parseMinutes(config?.session1Deadline) ?: (8 * 60)
-            val d2 = parseMinutes(config?.session2Deadline) ?: (13 * 60)
-            val d3 = parseMinutes(config?.session3Deadline) ?: (22 * 60)
+            val d1 = first.deadlineMinutes(config, type, distanceMeters)
+            val d2 = second.deadlineMinutes(config, type, distanceMeters)
+            val d3 = third.deadlineMinutes(config, type, distanceMeters)
             return when {
                 minutes in (7 * 60)..d1 -> first
                 minutes in (12 * 60)..d2 -> second
@@ -55,11 +91,19 @@ enum class AttendanceSession(
             }
         }
 
-        fun recommendedFor(hour: Int, minute: Int, config: OfficeAttendanceConfig? = null): AttendanceSession {
-            at(hour, minute, config)?.let { return it }
+        fun recommendedFor(
+            hour: Int,
+            minute: Int,
+            config: OfficeAttendanceConfig? = null,
+            type: AttendanceType = AttendanceType.office,
+            distanceMeters: Double? = null
+        ): AttendanceSession {
+            at(hour, minute, config, type, distanceMeters)?.let { return it }
             val minutes = hour * 60 + minute
+            val d1 = first.deadlineMinutes(config, type, distanceMeters)
+            val secondCutoff = maxOf(11 * 60, d1 + 30)
             return when {
-                minutes < 11 * 60 -> first
+                minutes < secondCutoff -> first
                 minutes < 14 * 60 + 30 -> second
                 else -> third
             }
@@ -84,6 +128,11 @@ enum class AttendanceSession(
             val m = parts[1].toIntOrNull() ?: return null
             if (h !in 0..23 || m !in 0..59) return null
             return h * 60 + m
+        }
+
+        fun formatMinutes(totalMinutes: Int): String {
+            val clamped = totalMinutes.coerceIn(0, 23 * 60 + 59)
+            return String.format(Locale.US, "%02d:%02d", clamped / 60, clamped % 60)
         }
     }
 }
@@ -137,6 +186,16 @@ data class AttendanceRecord(
     val locationStatus: String? = null
 )
 
+data class FieldSession1DeadlineInfo(
+    val deadline: String,
+    val baseDeadline: String,
+    val maxDeadline: String,
+    val bonusHours: Int,
+    val excessMeters: Double,
+    val referenceRadiusMeters: Double,
+    val withinReferenceRadius: Boolean
+)
+
 data class OfficeAttendanceConfig(
     val latitude: Double? = -8.560708755318950,
     val longitude: Double? = 121.26776008359900,
@@ -144,7 +203,12 @@ data class OfficeAttendanceConfig(
     val deadline: String = "08:00",
     val session1Deadline: String = "08:00",
     val session2Deadline: String = "13:00",
-    val session3Deadline: String = "22:00"
+    val session3Deadline: String = "22:00",
+    val officeName: String = "Kantor Pusat (Mbay)",
+    val isBranchOffice: Boolean = false,
+    val mbayRadiusMeters: Double = 2000.0,
+    val branchFieldRadiusMeters: Double? = null,
+    val fieldSesi1MaxDeadline: String = "11:00"
 ) {
     val isConfigured: Boolean
         get() = latitude != null && longitude != null
@@ -153,6 +217,46 @@ data class OfficeAttendanceConfig(
         AttendanceSession.first -> session1Deadline
         AttendanceSession.second -> session2Deadline
         AttendanceSession.third -> session3Deadline
+    }
+
+    fun effectiveFieldSesi1ReferenceRadiusMeters(): Double = if (isBranchOffice) {
+        branchFieldRadiusMeters ?: radiusMeters
+    } else {
+        mbayRadiusMeters
+    }
+
+    fun fieldSesi1DeadlineInfo(distanceMeters: Double?): FieldSession1DeadlineInfo {
+        val baseMin = AttendanceSession.parseMinutes(session1Deadline) ?: (8 * 60)
+        val maxMin = maxOf(
+            baseMin,
+            AttendanceSession.parseMinutes(fieldSesi1MaxDeadline) ?: (11 * 60)
+        )
+        val refRadius = effectiveFieldSesi1ReferenceRadiusMeters().coerceAtLeast(0.0)
+        if (distanceMeters == null || distanceMeters <= refRadius) {
+            return FieldSession1DeadlineInfo(
+                deadline = AttendanceSession.formatMinutes(baseMin),
+                baseDeadline = AttendanceSession.formatMinutes(baseMin),
+                maxDeadline = AttendanceSession.formatMinutes(maxMin),
+                bonusHours = 0,
+                excessMeters = 0.0,
+                referenceRadiusMeters = refRadius,
+                withinReferenceRadius = true
+            )
+        }
+        val excess = (distanceMeters - refRadius).coerceAtLeast(0.0)
+        val rawBonusHours = kotlin.math.floor(excess / 1000.0).toInt()
+        val maxBonusHours = ((maxMin - baseMin).coerceAtLeast(0)) / 60
+        val bonusHours = rawBonusHours.coerceIn(0, maxBonusHours)
+        val effectiveMin = (baseMin + bonusHours * 60).coerceAtMost(maxMin)
+        return FieldSession1DeadlineInfo(
+            deadline = AttendanceSession.formatMinutes(effectiveMin),
+            baseDeadline = AttendanceSession.formatMinutes(baseMin),
+            maxDeadline = AttendanceSession.formatMinutes(maxMin),
+            bonusHours = bonusHours,
+            excessMeters = excess,
+            referenceRadiusMeters = refRadius,
+            withinReferenceRadius = false
+        )
     }
 }
 

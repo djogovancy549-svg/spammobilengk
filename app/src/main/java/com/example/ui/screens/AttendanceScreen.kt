@@ -274,14 +274,29 @@ fun AttendanceScreen(
         }
     }
 
-    val activeSessionNow = AttendanceSession.at(currentHour, currentMinute, effectiveOfficeConfig)
+    val isOffice = type == AttendanceType.office
+    val fieldSesi1Info = remember(effectiveOfficeConfig, officeDistanceMeters) {
+        effectiveOfficeConfig.fieldSesi1DeadlineInfo(officeDistanceMeters)
+    }
+    val waitingGpsForDynamicSesi1 = !isOffice &&
+        selectedSession == AttendanceSession.first &&
+        officeDistanceMeters == null
+
+    val activeSessionNow = AttendanceSession.at(
+        currentHour,
+        currentMinute,
+        effectiveOfficeConfig,
+        type,
+        officeDistanceMeters
+    )
     val isWithinSelectedSession = selectedSession.isWithinWindow(
         currentHour,
         currentMinute,
-        effectiveOfficeConfig
+        effectiveOfficeConfig,
+        type,
+        officeDistanceMeters
     )
 
-    val isOffice = type == AttendanceType.office
     val withinOfficeRadius = officeDistanceMeters != null &&
         officeDistanceMeters <= effectiveOfficeConfig.radiusMeters
     val isOutsideOfficeRadius = isOffice &&
@@ -385,7 +400,16 @@ fun AttendanceScreen(
                         }
                         AttendanceSession.values().forEach { session ->
                             val isSelected = selectedSession == session
-                            val isSessionOpen = session.isWithinWindow(currentHour, currentMinute, effectiveOfficeConfig)
+                            val isSessionOpen = session.isWithinWindow(
+                                currentHour,
+                                currentMinute,
+                                effectiveOfficeConfig,
+                                type,
+                                officeDistanceMeters
+                            )
+                            val waitingThisSession = !isOffice &&
+                                session == AttendanceSession.first &&
+                                officeDistanceMeters == null
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = if (isSelected) accent.copy(alpha = 0.12f) else SurfaceBg,
@@ -423,21 +447,42 @@ fun AttendanceScreen(
                                             )
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
-                                                color = if (isSessionOpen) EmeraldGreen.copy(alpha = 0.14f) else Color(0xFFFEE2E2)
+                                                color = when {
+                                                    waitingThisSession -> PrimaryBlue.copy(alpha = 0.12f)
+                                                    isSessionOpen -> EmeraldGreen.copy(alpha = 0.14f)
+                                                    else -> Color(0xFFFEE2E2)
+                                                }
                                             ) {
                                                 Text(
-                                                    text = if (isSessionOpen) "Aktif" else "Di Luar Jam",
+                                                    text = when {
+                                                        waitingThisSession -> "Cek GPS..."
+                                                        isSessionOpen -> "Aktif"
+                                                        else -> "Di Luar Jam"
+                                                    },
                                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                     style = TextStyle(
-                                                        color = if (isSessionOpen) EmeraldGreen else Color(0xFFB91C1C),
+                                                        color = when {
+                                                            waitingThisSession -> PrimaryBlue
+                                                            isSessionOpen -> EmeraldGreen
+                                                            else -> Color(0xFFB91C1C)
+                                                        },
                                                         fontSize = 10.sp,
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                 )
                                             }
                                         }
+                                        val rangeText = if (!isOffice && session == AttendanceSession.first) {
+                                            if (officeDistanceMeters == null) {
+                                                "${session.startTime} – ${effectiveOfficeConfig.session1Deadline} s/d ${effectiveOfficeConfig.fieldSesi1MaxDeadline} WITA (sesuai jarak)"
+                                            } else {
+                                                session.displayRange(effectiveOfficeConfig, type, officeDistanceMeters)
+                                            }
+                                        } else {
+                                            session.displayRange(effectiveOfficeConfig, type, officeDistanceMeters)
+                                        }
                                         Text(
-                                            text = session.displayRange(effectiveOfficeConfig),
+                                            text = rangeText,
                                             style = TextStyle(color = MutedText, fontSize = 11.5.sp)
                                         )
                                     }
@@ -511,7 +556,7 @@ fun AttendanceScreen(
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                                     Text(
-                                        text = "Kantor: ${effectiveOfficeConfig.latitude.format(5)}, ${effectiveOfficeConfig.longitude.format(5)}",
+                                        text = "${effectiveOfficeConfig.officeName}: ${effectiveOfficeConfig.latitude.format(5)}, ${effectiveOfficeConfig.longitude.format(5)}",
                                         style = TextStyle(color = DarkNavy, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
@@ -522,23 +567,48 @@ fun AttendanceScreen(
                                             } else if (isOffice) {
                                                 "Absen kantor ditolak: jarak Anda ${officeDistanceMeters.roundToInt()} m (di luar radius ${effectiveOfficeConfig.radiusMeters.roundToInt()} m)"
                                             } else {
-                                                "Jarak ke kantor ${officeDistanceMeters.roundToInt()} m (absen lapangan bebas radius)"
+                                                "Jarak ke titik acuan: ${officeDistanceMeters.roundToInt()} m"
                                             },
                                             style = TextStyle(
                                                 color = when {
                                                     withinOfficeRadius -> EmeraldGreen
                                                     isOffice -> Color(0xFFB91C1C)
-                                                    else -> MutedText
+                                                    else -> DarkNavy
                                                 },
                                                 fontSize = 12.sp,
-                                                fontWeight = if (isOffice) FontWeight.Bold else FontWeight.Medium
+                                                fontWeight = FontWeight.Bold
                                             )
                                         )
                                     }
-                                    Text(
-                                        text = "Batas ${selectedSession.label}: ${effectiveOfficeConfig.deadlineFor(selectedSession)} WITA",
-                                        style = TextStyle(color = MutedText, fontSize = 11.sp)
-                                    )
+                                    if (!isOffice && selectedSession == AttendanceSession.first) {
+                                        val areaLabel = if (effectiveOfficeConfig.isBranchOffice) {
+                                            "radius acuan cabang (${fieldSesi1Info.referenceRadiusMeters.roundToInt()} m)"
+                                        } else {
+                                            "radius Kota Mbay (${fieldSesi1Info.referenceRadiusMeters.roundToInt()} m)"
+                                        }
+                                        val detailText = when {
+                                            officeDistanceMeters == null -> "Menunggu GPS untuk menghitung batas akhir Sesi 1..."
+                                            fieldSesi1Info.withinReferenceRadius ->
+                                                "Dalam $areaLabel → batas Sesi 1 tetap ${fieldSesi1Info.deadline} WITA"
+                                            fieldSesi1Info.bonusHours > 0 ->
+                                                "Di luar $areaLabel (+${(fieldSesi1Info.excessMeters / 1000.0).format(2)} km) → +${fieldSesi1Info.bonusHours} jam, batas Sesi 1 menjadi ${fieldSesi1Info.deadline} WITA (maks ${fieldSesi1Info.maxDeadline})"
+                                            else ->
+                                                "Di luar $areaLabel (+${fieldSesi1Info.excessMeters.roundToInt()} m, < 1 km) → batas Sesi 1 ${fieldSesi1Info.deadline} WITA"
+                                        }
+                                        Text(
+                                            text = detailText,
+                                            style = TextStyle(
+                                                color = if (fieldSesi1Info.bonusHours > 0) EmeraldGreen else MutedText,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Batas ${selectedSession.label}: ${selectedSession.effectiveDeadline(effectiveOfficeConfig, type, officeDistanceMeters)} WITA",
+                                            style = TextStyle(color = MutedText, fontSize = 11.sp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -696,7 +766,7 @@ fun AttendanceScreen(
                     }
                 }
 
-                if (!isWithinSelectedSession) {
+                if (!isWithinSelectedSession && !waitingGpsForDynamicSesi1) {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = Color(0xFFFEF2F2),
@@ -710,9 +780,9 @@ fun AttendanceScreen(
                             Icon(Icons.Rounded.Schedule, contentDescription = null, tint = Color(0xFFDC2626))
                             Spacer(modifier = Modifier.width(10.dp))
                             val sessionMsg = if (activeSessionNow != null) {
-                                "Absen ditolak untuk ${selectedSession.label}: jam sesi ini adalah ${selectedSession.displayRange(effectiveOfficeConfig)}. Pilih ${activeSessionNow.label} yang sedang aktif."
+                                "Absen ditolak untuk ${selectedSession.label}: jam sesi ini adalah ${selectedSession.displayRange(effectiveOfficeConfig, type, officeDistanceMeters)}. Pilih ${activeSessionNow.label} yang sedang aktif."
                             } else {
-                                "Absen ditolak: pukul $currentTimeText WITA berada di luar jam ketentuan 3 sesi absen."
+                                "Absen ditolak: pukul $currentTimeText WITA berada di luar jam ketentuan sesi (${selectedSession.displayRange(effectiveOfficeConfig, type, officeDistanceMeters)})."
                             }
                             Text(
                                 text = sessionMsg,
@@ -767,7 +837,7 @@ fun AttendanceScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            val rejected = !isWithinSelectedSession || isOutsideOfficeRadius
+            val rejected = (!isWithinSelectedSession && !waitingGpsForDynamicSesi1) || isOutsideOfficeRadius
 
             Button(
                 onClick = {
@@ -775,7 +845,9 @@ fun AttendanceScreen(
                     if (!selectedSession.isWithinWindow(
                             liveCal.get(Calendar.HOUR_OF_DAY),
                             liveCal.get(Calendar.MINUTE),
-                            effectiveOfficeConfig
+                            effectiveOfficeConfig,
+                            type,
+                            officeDistanceMeters
                         )
                     ) {
                         nowMillis = liveCal.timeInMillis
@@ -835,6 +907,7 @@ fun AttendanceScreen(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = when {
+                            waitingGpsForDynamicSesi1 -> "Menunggu Koordinat GPS..."
                             !isWithinSelectedSession -> "Ditolak — Di Luar Jam Sesi"
                             isOutsideOfficeRadius -> "Ditolak — Di Luar Radius Kantor"
                             else -> "Kirim Presensi (${selectedSession.label})"
