@@ -51,7 +51,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbyHHFTXqE3TkBM5NZCs2cByp9z_SotWCtt6hxy5YOes0Eti3RexaFIrMTUKSeKoeBNY/exec"
+            "https://script.google.com/macros/s/AKfycbxYWADoBt-yu4KYkiStuMTk_r0Xdv2Hd8LaT5H0DlDpZvadMME8ZYwAthuynBqWuUwj/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -932,19 +932,37 @@ class SheetsApi {
      * Mengembalikan null jika server belum mengaktifkan action `listSP`.
      */
     suspend fun listWarningLetters(token: String): List<WarningLetter>? {
-        val payload = JSONObject().apply {
-            put("action", "listSP")
-            put("token", token)
+        val actions = listOf("listSP", "listSp", "listSuratPeringatan", "getSP")
+        var envelope: JSONObject? = null
+        for (act in actions) {
+            val payload = JSONObject().apply {
+                put("action", act)
+                put("token", token)
+            }
+            try {
+                envelope = executePost(payload)
+                break
+            } catch (e: ApiException) {
+                if (!isUnknownActionError(e)) throw e
+            }
         }
-        val array = try {
-            postArray(payload)
-        } catch (e: ApiException) {
-            if (isUnknownActionError(e)) return null else throw e
+        if (envelope == null) return null
+
+        val array = envelope.optJSONArray("data") ?: run {
+            val obj = envelope.optJSONObject("data")
+            obj?.optJSONArray("sp")
+                ?: obj?.optJSONArray("list")
+                ?: obj?.optJSONArray("rows")
+                ?: obj?.optJSONArray("items")
+                ?: obj?.optJSONArray("data")
+                ?: JSONArray()
         }
+
         val list = ArrayList<WarningLetter>(array.length())
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val rawTime = obj.optString("Waktu Terbit")
+                .ifBlank { obj.optString("waktuTerbit") }
                 .ifBlank { obj.optString("issuedAt") }
                 .ifBlank { obj.optString("createdAt") }
             val parsedDate = parseServerDate(rawTime)
@@ -958,16 +976,16 @@ class SheetsApi {
 
             list.add(
                 WarningLetter(
-                    id = obj.optString("ID SP").ifBlank { obj.optString("id").ifBlank { "SP-$i" } },
+                    id = obj.optString("ID SP").ifBlank { obj.optString("idSp").ifBlank { obj.optString("id").ifBlank { "SP-$i" } } },
                     issuedAt = parsedDate,
                     issuedAtText = rawTime,
                     staffId = obj.optString("ID Pegawai").ifBlank { obj.optString("idPegawai").ifBlank { obj.optString("staffId") } },
-                    staffName = obj.optString("Nama Staf").ifBlank { obj.optString("namaPegawai").ifBlank { obj.optString("staffName") } },
+                    staffName = obj.optString("Nama Staf").ifBlank { obj.optString("namaStaf").ifBlank { obj.optString("namaPegawai").ifBlank { obj.optString("staffName") } } },
                     spType = obj.optString("Jenis SP").ifBlank { obj.optString("jenisSP").ifBlank { obj.optString("spType", "SP1") } },
                     reason = obj.optString("Alasan").ifBlank { obj.optString("alasan").ifBlank { obj.optString("reason") } },
                     period = obj.optString("Periode").ifBlank { obj.optString("periode").ifBlank { obj.optString("period") } },
                     salaryDelayed = delayed,
-                    issuedBy = obj.optString("Diterbitkan Oleh").ifBlank { obj.optString("issuedBy", "Pimpinan BLUD SPAM") }
+                    issuedBy = obj.optString("Diterbitkan Oleh").ifBlank { obj.optString("diterbitkanOleh").ifBlank { obj.optString("issuedBy", "Pimpinan BLUD SPAM") } }
                 )
             )
         }
