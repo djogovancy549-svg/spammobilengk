@@ -1,0 +1,1137 @@
+const STAFF_SHEET = 'Staf';
+const ATTENDANCE_SHEET = 'Absensi';
+const TASK_SHEET = 'Tugas';
+const CONFIG_SHEET = 'Pengaturan';
+const PERFORMANCE_SHEET = 'Kinerja';
+const SARANA_SHEET = 'Sarana';
+const SESSION_TTL_SECONDS = 21600;
+const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
+const DASHBOARD_PIN_HASH_ROUNDS = 200;
+const DRIVE_ROOT_FOLDER_ID = '1mS_MOZKaG2vjBlQKhN7IoPwFxhxLIg8V';
+const PROFILE_PHOTO_MAP_KEY = 'STAFF_PROFILE_PHOTOS';
+
+const SARANA_HEADERS = [
+  'ID Laporan', 'Waktu', 'ID Pegawai', 'Nama', 'Unit Kerja', 'ID Tugas',
+  'Titik Kerusakan', 'Jenis Sarana', 'Ada Kerusakan', 'Keparahan',
+  'Perkiraan Penyebab', 'Kualitas Air', 'Tekanan (bar)', 'Aliran Air',
+  'Diameter/Material', 'Catatan', 'Latitude', 'Longitude',
+  'Tautan Foto Drive (JSON)', 'Offline Sync',
+];
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('Absensi BLUD SPAM')
+    .addItem('Siapkan sheet aplikasi', 'setupSheets')
+    .addItem('Atur PIN staf terpilih', 'setPinForSelectedStaff')
+    .addToUi();
+}
+
+function setupSheets() {
+  const spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  ensureSheet_(spreadsheet, STAFF_SHEET, [
+    'ID Pegawai', 'Nama', 'Unit Kerja', 'Salt PIN', 'Hash PIN', 'Aktif', 'Peran', 'Lokasi Kerja',
+  ]);
+  ensureSheet_(spreadsheet, ATTENDANCE_SHEET, [
+    'Waktu', 'ID Pegawai', 'Nama', 'Jenis', 'Latitude', 'Longitude', 'Akurasi (m)',
+    'Lokasi Terdekat', 'Jarak (m)', 'Status Lokasi',
+    'ID Absensi', 'Unit Kerja', 'Jenis Absensi', 'Sesi', 'Tautan Foto Drive (JSON)', 'Offline Sync',
+  ]);
+  ensureSheet_(spreadsheet, TASK_SHEET, [
+    'ID Tugas', 'Dibuat Pada', 'ID Pimpinan', 'Nama Pimpinan', 'ID Pegawai', 'Nama Staf',
+    'Judul', 'Deskripsi', 'Tenggat', 'Status', 'Diterima Pada', 'Dilaksanakan Pada',
+    'Laporan Pelaksanaan', 'Diverifikasi Pada', 'Catatan Verifikasi', 'ID Verifikator', 'Nama Verifikator',
+    'Nama', 'Judul Tugas', 'Lokasi', 'Dibuat',
+  ]);
+  ensureSheet_(spreadsheet, SARANA_SHEET, SARANA_HEADERS);
+  ensureConfigSheet_(spreadsheet);
+  DriveApp.getFolderById(DRIVE_ROOT_FOLDER_ID);
+  getPepper_();
+  SpreadsheetApp.getUi().alert(
+    'Sheet siap (termasuk tab Sarana & kolom Offline Sync). Jika staf dibuat dari Dashboard Admin (hash v2$), pastikan Script Property PEPPER di Apps Script Mobile sama dengan PEPPER di Apps Script Admin.',
+  );
+}
+
+function authorizeDriveAccess() {
+  const root = DriveApp.getFolderById(DRIVE_ROOT_FOLDER_ID);
+  const testFolder = root.createFolder('.drive_write_authorization_test_' + Utilities.getUuid());
+  testFolder.setTrashed(true);
+  Logger.log('Akses baca dan tulis Drive berhasil: ' + root.getName());
+}
+
+function setPinForSelectedStaff() {
+  const sheet = SpreadsheetApp.getActiveSheet();
+  if (sheet.getName() !== STAFF_SHEET || sheet.getActiveRange().getRow() < 2) {
+    throw new Error('Pilih baris staf pada tab Staf terlebih dahulu.');
+  }
+  const row = sheet.getActiveRange().getRow();
+  const map = getHeaderIndexMap_(sheet);
+  const idCol = map['ID PEGAWAI'] != null ? map['ID PEGAWAI'] + 1 : 1;
+  const saltCol = map['SALT PIN'] != null ? map['SALT PIN'] + 1 : 4;
+  const hashCol = map['HASH PIN'] != null ? map['HASH PIN'] + 1 : 5;
+  const staffId = String(sheet.getRange(row, idCol).getDisplayValue()).trim();
+  if (!staffId) throw new Error('ID Pegawai pada baris terpilih masih kosong.');
+
+  const prompt = SpreadsheetApp.getUi().prompt(
+    'Atur PIN staf',
+    'Masukkan PIN angka minimal 6 digit untuk ' + staffId + '.',
+    SpreadsheetApp.getUi().ButtonSet.OK_CANCEL,
+  );
+  if (prompt.getSelectedButton() !== SpreadsheetApp.getUi().Button.OK) return;
+
+  const pin = prompt.getResponseText().trim();
+  if (!/^\d{6,}$/.test(pin)) {
+    throw new Error('PIN harus berupa angka dengan panjang minimal 6 digit.');
+  }
+  const salt = Utilities.getUuid();
+  sheet.getRange(row, saltCol).setNumberFormat('@').setValue(salt);
+  sheet.getRange(row, hashCol).setNumberFormat('@').setValue(hashPin_(salt, pin));
+  SpreadsheetApp.getUi().alert('PIN berhasil disimpan dalam bentuk hash.');
+}
+
+/* ===================== ENTRYPOINT WEB APP ===================== */
+function doPost(event) {
+  try {
+    const request = JSON.parse(event.postData.contents);
+    const action = request.action || request.name;
+    let data;
+    switch (action) {
+      case 'login':
+        data = login_(request);
+        break;
+      case 'listAttendance':
+        data = listAttendance_(request.token);
+        break;
+      case 'listTasks':
+        data = listTasks_(request.token);
+        break;
+      case 'createTask':
+        data = createTask_(request);
+        break;
+      case 'acceptTask':
+        data = acceptTask_(request);
+        break;
+      case 'completeTask':
+        data = completeTask_(request);
+        break;
+      case 'verifyTask':
+        data = verifyTask_(request);
+        break;
+      case 'uploadPhoto':
+        data = uploadPhoto_(request);
+        break;
+      case 'updateProfilePhoto':
+        data = updateProfilePhoto_(request);
+        break;
+      case 'getProfilePhoto':
+        data = getProfilePhoto_(request);
+        break;
+      case 'saveAttendance':
+        data = saveAttendance_(request);
+        break;
+      case 'listFacilityReports':
+        data = listFacilityReports_(request.token);
+        break;
+      case 'saveFacilityReport':
+        data = saveFacilityReport_(request);
+        break;
+      case 'kinerjaSaya': 
+        const period = Array.isArray(request.args) ? request.args[0] : request.period;
+        data = kinerjaSayaMobile_(request.token, period);
+        break;
+      case 'listSemuaAbsensi': 
+    data = pimpinanListSemuaAbsensi_(request);
+       break;
+      case 'kirimSP': 
+    data = pimpinanKirimSP_(request);
+    break;
+      
+      case 'logout':
+        data = logout_(request.token);
+        break;
+      default:
+        throw new Error('Aksi tidak dikenal.');
+    }
+    return jsonOutput_({ ok: true, data: data });
+  } catch (error) {
+    return jsonOutput_({ ok: false, error: error.message || String(error) });
+  }
+}
+
+/* ===================== UTIL HEADER & SHEET ===================== */
+function tz_() {
+  return Session.getScriptTimeZone() || 'Asia/Makassar';
+}
+
+function getHeaderIndexMap_(sheet) {
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
+  const map = {};
+  headers.forEach((h, idx) => {
+    const key = String(h || '').trim().toUpperCase();
+    if (key && map[key] === undefined) map[key] = idx;
+  });
+  return map;
+}
+
+function readTable_(sheetName) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(sheetName);
+  if (!sheet || sheet.getLastRow() < 2) return { sheet: sheet, headers: [], rows: [] };
+  const values = sheet.getDataRange().getValues();
+  const headers = values[0].map((h) => String(h || '').trim());
+  const rows = [];
+  for (let i = 1; i < values.length; i++) {
+    if (values[i].every((cell) => String(cell).trim() === '')) continue;
+    const obj = { _row: i + 1 };
+    headers.forEach((h, colIdx) => {
+      if (h) obj[h] = values[i][colIdx];
+    });
+    rows.push(obj);
+  }
+  return { sheet: sheet, headers: headers, rows: rows };
+}
+
+function appendByHeader_(sheet, obj) {
+  const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getDisplayValues()[0]
+    .map((h) => String(h || '').trim());
+  const row = headers.map((h) => (obj[h] !== undefined ? obj[h] : ''));
+  const targetRow = sheet.getLastRow() + 1;
+  const range = sheet.getRange(targetRow, 1, 1, headers.length);
+  range.setNumberFormat('@');
+  range.setValues([row.map((v) => (v instanceof Date ? Utilities.formatDate(v, tz_(), 'yyyy-MM-dd HH:mm:ss') : String(v == null ? '' : v)))]);
+}
+
+function updateByHeader_(sheet, rowNum, obj) {
+  const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getDisplayValues()[0]
+    .map((h) => String(h || '').trim());
+  Object.keys(obj).forEach((key) => {
+    const colIdx = headers.indexOf(key);
+    if (colIdx >= 0) {
+      const val = obj[key];
+      const cell = sheet.getRange(rowNum, colIdx + 1);
+      cell.setNumberFormat('@');
+      cell.setValue(val instanceof Date ? Utilities.formatDate(val, tz_(), 'yyyy-MM-dd HH:mm:ss') : String(val == null ? '' : val));
+    }
+  });
+}
+
+function formatCellDate_(value) {
+  if (value instanceof Date && Number.isFinite(value.getTime())) {
+    return Utilities.formatDate(value, tz_(), 'yyyy-MM-dd HH:mm:ss');
+  }
+  return String(value || '').trim();
+}
+
+function cellToIso_(value) {
+  if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString();
+  const s = String(value || '').trim();
+  if (!s) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const d = new Date(s + 'T00:00:00');
+    return Number.isFinite(d.getTime()) ? d.toISOString() : '';
+  }
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) {
+    const d = new Date(s.replace(' ', 'T'));
+    return Number.isFinite(d.getTime()) ? d.toISOString() : '';
+  }
+  const d = new Date(s);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : '';
+}
+
+function resolveOfflineTimestamp_(recordedAt, isOfflineQueued) {
+  let effective = new Date();
+  let usedOfflineTime = false;
+  if (isOfflineQueued && recordedAt) {
+    const queuedDate = new Date(recordedAt);
+    const diffMs = Date.now() - queuedDate.getTime();
+    if (Number.isFinite(queuedDate.getTime()) && diffMs >= -300000 && diffMs <= 30 * 86400000) {
+      effective = queuedDate;
+      usedOfflineTime = true;
+    }
+  }
+  return { date: effective, usedOfflineTime: usedOfflineTime };
+}
+
+/* ===================== LOGIN & KONFIGURASI KANTOR/CABANG ===================== */
+function login_(request) {
+  const staffId = String(request.staffId || '').trim();
+  const pin = String(request.pin || '');
+  if (!staffId || !/^\d{6,}$/.test(pin)) {
+    throw new Error('Masukkan ID Pegawai dan PIN angka minimal 6 digit.');
+  }
+
+  const attempts = CacheService.getScriptCache();
+  const attemptKey = 'pin_attempts_' + staffId.toLowerCase();
+  const attemptCount = Number(attempts.get(attemptKey) || 0);
+  if (attemptCount >= 5) {
+    throw new Error('Terlalu banyak percobaan. Coba lagi setelah 10 menit.');
+  }
+
+  const staffTable = readTable_(STAFF_SHEET);
+  if (!staffTable.sheet || !staffTable.rows.length) {
+    throw new Error('Daftar staf belum disiapkan oleh admin.');
+  }
+
+  const rec = staffTable.rows.find(
+    (r) => String(r['ID Pegawai'] || '').trim().toLowerCase() === staffId.toLowerCase(),
+  );
+  const salt = rec ? String(rec['Salt PIN'] || '').trim() : '';
+  const storedHash = rec ? String(rec['Hash PIN'] || '').trim() : '';
+  if (!rec || !isActive_(rec['Aktif']) || !salt || !storedHash || !verifyPin_(salt, pin, storedHash)) {
+    attempts.put(attemptKey, String(attemptCount + 1), 600);
+    throw new Error('ID Pegawai, PIN, atau status staf tidak valid.');
+  }
+
+  attempts.remove(attemptKey);
+  const cleanId = String(rec['ID Pegawai']).trim();
+  const cleanName = String(rec['Nama'] || '').trim();
+  const cleanUnit = String(rec['Unit Kerja'] || '').trim();
+  const cleanBranch = String(rec['Lokasi Kerja'] || '').trim();
+  const role = normalizeRole_(rec['Peran']);
+
+  const token = Utilities.getUuid() + Utilities.getUuid();
+  CacheService.getScriptCache().put(
+    'session_' + token,
+    JSON.stringify({ staffId: cleanId, name: cleanName, unit: cleanUnit, role: role, lokasi: cleanBranch }),
+    SESSION_TTL_SECONDS,
+  );
+
+  return {
+    token: token,
+    staff: {
+      id: cleanId,
+      name: cleanName,
+      unit: cleanUnit,
+      role: role,
+      profilePhotoId: getProfilePhotoId_(cleanId),
+    },
+    officeConfig: getOfficeConfig_(cleanBranch),
+  };
+}
+
+function getRegisteredLocations_() {
+  return readTable_(CONFIG_SHEET).rows
+    .map((r) => {
+      const nama = String(r['Nama Lokasi'] || '').trim();
+      const lat = parseCoordinate_(String(r['Latitude'] || '').replace(',', '.'), -90, 90);
+      const lng = parseCoordinate_(String(r['Longitude'] || '').replace(',', '.'), -180, 180);
+      const radius = Number(String(r['Radius (m)'] || '100').replace(',', '.'));
+      const radLapRaw = String(r['Radius Lapangan (m)'] || '').trim().replace(',', '.');
+      const radLap = radLapRaw ? Number(radLapRaw) : null;
+      return {
+        nama: nama,
+        latitude: lat,
+        longitude: lng,
+        radiusMeters: Number.isFinite(radius) && radius > 0 ? radius : 100,
+        branchFieldRadiusMeters: Number.isFinite(radLap) && radLap > 0 ? radLap : null,
+      };
+    })
+    .filter((l) => l.nama && l.latitude != null && l.longitude != null);
+}
+
+function getOfficeConfig_(staffBranchName) {
+  const table = readTable_(CONFIG_SHEET);
+  if (!table.sheet || !table.rows.length) {
+    throw new Error('Tab Pengaturan kantor belum disiapkan.');
+  }
+
+  const settings = {};
+  table.rows.forEach((row) => {
+    const key = String(row['Kunci'] || '').trim().toUpperCase();
+    if (key) settings[key] = String(row['Nilai'] || '').trim();
+  });
+
+  let latitude = parseCoordinate_(String(settings.OFFICE_LATITUDE || '-8.560708755318950').replace(',', '.'), -90, 90);
+  let longitude = parseCoordinate_(String(settings.OFFICE_LONGITUDE || '121.26776008359900').replace(',', '.'), -180, 180);
+  let radiusMeters = Number(String(settings.OFFICE_RADIUS_METERS || '35').replace(',', '.'));
+  if (!Number.isFinite(radiusMeters) || radiusMeters <= 0 || radiusMeters > 5000) radiusMeters = 35;
+
+  const mbayRadiusRaw = Number(String(settings.MBAY_RADIUS_METERS || '2000').replace(',', '.'));
+  const mbayRadiusMeters = Number.isFinite(mbayRadiusRaw) && mbayRadiusRaw > 0 ? mbayRadiusRaw : 2000;
+
+  const s1 = validHhmm_(settings.SESSION_1_DEADLINE || settings.OFFICE_DEADLINE, '08:00');
+  const s2 = validHhmm_(settings.SESSION_2_DEADLINE, '13:00');
+  const s3 = validHhmm_(settings.SESSION_3_DEADLINE, '22:00');
+  const fieldSesi1MaxDeadline = validHhmm_(settings.FIELD_SESI1_MAX_DEADLINE, '11:00');
+
+  let officeName = 'Kantor Pusat (Mbay)';
+  let isBranchOffice = false;
+  let branchFieldRadiusMeters = null;
+
+  const branchKey = String(staffBranchName || '').trim().toLowerCase();
+  if (branchKey) {
+    const branch = getRegisteredLocations_().find((l) => l.nama.toLowerCase() === branchKey);
+    if (branch) {
+      officeName = branch.nama;
+      isBranchOffice = true;
+      latitude = branch.latitude;
+      longitude = branch.longitude;
+      radiusMeters = branch.radiusMeters;
+      branchFieldRadiusMeters = branch.branchFieldRadiusMeters;
+    }
+  }
+
+  return {
+    latitude: latitude,
+    longitude: longitude,
+    radiusMeters: radiusMeters,
+    deadline: s1,
+    session1Deadline: s1,
+    session2Deadline: s2,
+    session3Deadline: s3,
+    officeName: officeName,
+    isBranchOffice: isBranchOffice,
+    mbayRadiusMeters: mbayRadiusMeters,
+    branchFieldRadiusMeters: branchFieldRadiusMeters,
+    fieldSesi1MaxDeadline: fieldSesi1MaxDeadline,
+    deadlines: {
+      session1: s1,
+      session2: s2,
+      session3: s3,
+      fieldSession1Max: fieldSesi1MaxDeadline,
+    },
+  };
+}
+
+function validHhmm_(value, fallback) {
+  const s = String(value || '').trim();
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(s) ? s : fallback;
+}
+
+function parseCoordinate_(value, minimum, maximum) {
+  if (value === '' || value == null) return null;
+  const coordinate = Number(String(value).trim().replace(',', '.'));
+  if (!Number.isFinite(coordinate) || coordinate < minimum || coordinate > maximum) {
+    throw new Error('Koordinat kantor pada tab Pengaturan tidak valid.');
+  }
+  return coordinate;
+}
+
+function ensureConfigSheet_(spreadsheet) {
+  ensureSheet_(spreadsheet, CONFIG_SHEET, ['Kunci', 'Nilai', 'Keterangan']);
+  const sheet = spreadsheet.getSheetByName(CONFIG_SHEET);
+  const map = getHeaderIndexMap_(sheet);
+  const keyIdx = map['KUNCI'];
+  const existing = sheet.getLastRow() < 2
+    ? []
+    : sheet.getRange(2, keyIdx + 1, sheet.getLastRow() - 1, 1).getDisplayValues()
+      .map((r) => String(r[0]).trim().toUpperCase());
+
+  const defaults = [
+    ['OFFICE_LATITUDE', '-8.560708755318950', 'Latitude titik Kantor Pusat (Mbay)'],
+    ['OFFICE_LONGITUDE', '121.26776008359900', 'Longitude titik Kantor Pusat (Mbay)'],
+    ['OFFICE_RADIUS_METERS', '35', 'Radius maksimum absensi kantor pusat (meter)'],
+    ['OFFICE_DEADLINE', '08:00', 'Batas akhir Sesi 1 (format HH:mm)'],
+    ['MBAY_RADIUS_METERS', '2000', 'Radius acuan Kota Mbay untuk Sesi 1 lapangan (meter)'],
+    ['SESSION_1_DEADLINE', '08:00', 'Batas akhir Sesi 1 Pagi (HH:mm)'],
+    ['SESSION_2_DEADLINE', '13:00', 'Batas akhir Sesi 2 Siang (HH:mm)'],
+    ['SESSION_3_DEADLINE', '22:00', 'Batas akhir Sesi 3 Sore (HH:mm)'],
+    ['FIELD_SESI1_MAX_DEADLINE', '11:00', 'Batas maksimal perpanjangan Sesi 1 lapangan (HH:mm)'],
+  ];
+  defaults.forEach(([k, v, ket]) => {
+    if (!existing.includes(k)) {
+      appendByHeader_(sheet, { 'Kunci': k, 'Nilai': v, 'Keterangan': ket });
+    }
+  });
+}
+
+/* ===================== ABSENSI (MENDUKUNG MODE OFFLINE) ===================== */
+function hhmmToMin_(hhmm) {
+  const parts = String(hhmm || '00:00').split(':');
+  return Number(parts[0]) * 60 + Number(parts[1]);
+}
+
+function minToHhmm_(total) {
+  const clamped = Math.max(0, Math.min(23 * 60 + 59, Math.floor(total)));
+  return ('0' + Math.floor(clamped / 60)).slice(-2) + ':' + ('0' + (clamped % 60)).slice(-2);
+}
+
+function resolveSessionNumber_(attendance, nowMinutes) {
+  const num = Number(attendance.sessionNumber || 0);
+  if (num === 1 || num === 2 || num === 3) return num;
+  const label = String(attendance.session || '').toLowerCase();
+  if (label.indexOf('sesi 1') >= 0 || label.indexOf('pagi') >= 0) return 1;
+  if (label.indexOf('sesi 2') >= 0 || label.indexOf('siang') >= 0) return 2;
+  if (label.indexOf('sesi 3') >= 0 || label.indexOf('sore') >= 0) return 3;
+  if (nowMinutes < 11 * 60 + 30) return 1;
+  if (nowMinutes < 14 * 60 + 30) return 2;
+  return 3;
+}
+
+function listAttendance_(token) {
+  const staff = requireSession_(token);
+  const table = readTable_(ATTENDANCE_SHEET);
+  if (!table.sheet || !table.rows.length) return [];
+
+  const targetId = String(staff.staffId).trim().toLowerCase();
+  return table.rows
+    .filter((r) => String(r['ID Pegawai'] || '').trim().toLowerCase() === targetId)
+    .reverse()
+    .slice(0, 300)
+    .map((r) => {
+      let links = [];
+      const rawLinks = r['Tautan Foto Drive (JSON)'];
+      if (rawLinks) {
+        try {
+          const parsed = JSON.parse(String(rawLinks));
+          if (Array.isArray(parsed)) links = parsed;
+        } catch (e) {}
+      }
+      const rawType = String(r['Jenis Absensi'] || r['Jenis'] || '').trim();
+      const type = (rawType === 'field' || rawType === 'Lapangan' || rawType === 'Pulang') ? 'field' : 'office';
+      return {
+        id: String(r['ID Absensi'] || r._row),
+        time: cellToIso_(r['Waktu']),
+        staffId: String(r['ID Pegawai'] || ''),
+        staffName: String(r['Nama'] || ''),
+        unit: String(r['Unit Kerja'] || ''),
+        type: type,
+        session: String(r['Sesi'] || ''),
+        latitude: r['Latitude'] === '' || r['Latitude'] == null ? null : Number(String(r['Latitude']).replace(',', '.')),
+        longitude: r['Longitude'] === '' || r['Longitude'] == null ? null : Number(String(r['Longitude']).replace(',', '.')),
+        accuracy: r['Akurasi (m)'] === '' || r['Akurasi (m)'] == null ? null : Number(String(r['Akurasi (m)']).replace(',', '.')),
+        lokasi: String(r['Lokasi Terdekat'] || ''),
+        status: String(r['Status Lokasi'] || ''),
+        photoLinks: links,
+      };
+    });
+}
+
+function saveAttendance_(request) {
+  const session = requireSession_(request.token);
+  const actor = getTaskActor_(session);
+  const attendance = request.attendance || {};
+  const type = String(attendance.type || '');
+  const photoIds = Array.isArray(attendance.photoIds) ? attendance.photoIds.map(String) : [];
+
+  if (!['office', 'field'].includes(type)) {
+    throw new Error('Jenis absensi tidak valid.');
+  }
+  if ((type === 'field' && (photoIds.length < 1 || photoIds.length > 5)) ||
+      (type === 'office' && photoIds.length !== 0)) {
+    throw new Error('Jumlah foto tidak sesuai dengan jenis absensi.');
+  }
+
+  const latitude = parseCoordinate_(attendance.latitude, -90, 90);
+  const longitude = parseCoordinate_(attendance.longitude, -180, 180);
+  if (latitude == null || longitude == null) {
+    throw new Error('Lokasi GPS wajib disertakan untuk absensi.');
+  }
+
+  const office = getOfficeConfig_(actor.lokasi);
+  if (office.latitude == null || office.longitude == null) {
+    throw new Error('Koordinat kantor belum diatur pada tab Pengaturan.');
+  }
+
+  const timeInfo = resolveOfflineTimestamp_(attendance.recordedAt, Boolean(attendance.offlineQueued));
+  const now = timeInfo.date;
+  const localHhmm = Utilities.formatDate(now, tz_(), 'HH:mm');
+  const nowMinutes = hhmmToMin_(localHhmm);
+  const sessionNum = resolveSessionNumber_(attendance, nowMinutes);
+  const sessionLabels = { 1: 'Sesi 1 (Pagi)', 2: 'Sesi 2 (Siang)', 3: 'Sesi 3 (Sore)' };
+  const sessionLabel = sessionLabels[sessionNum];
+
+  const distance = distanceMeters_(latitude, longitude, office.latitude, office.longitude);
+
+  let startMin, endMin;
+  if (sessionNum === 1) {
+    startMin = 7 * 60;
+    const baseEnd = hhmmToMin_(office.session1Deadline);
+    if (type === 'field') {
+      const maxEnd = Math.max(baseEnd, hhmmToMin_(office.fieldSesi1MaxDeadline));
+      const refRadius = office.isBranchOffice
+        ? (office.branchFieldRadiusMeters || office.radiusMeters)
+        : office.mbayRadiusMeters;
+      if (distance <= refRadius) {
+        endMin = baseEnd;
+      } else {
+        const bonusHours = Math.min(
+          Math.floor((maxEnd - baseEnd) / 60),
+          Math.floor((distance - refRadius) / 1000),
+        );
+        endMin = Math.min(maxEnd, baseEnd + Math.max(0, bonusHours) * 60);
+      }
+    } else {
+      endMin = baseEnd;
+    }
+  } else if (sessionNum === 2) {
+    startMin = 12 * 60;
+    endMin = hhmmToMin_(office.session2Deadline);
+  } else {
+    startMin = 15 * 60;
+    endMin = hhmmToMin_(office.session3Deadline);
+  }
+
+  if (nowMinutes < startMin || nowMinutes > endMin) {
+    throw new Error(
+      'Absensi ditolak. Di luar jam ' + sessionLabel + ' (' + minToHhmm_(startMin) + ' - ' + minToHhmm_(endMin) + ' WITA).',
+    );
+  }
+
+  if (type === 'office' && distance > office.radiusMeters) {
+    throw new Error(
+      'Absensi kantor ditolak (' + office.officeName + '). Anda berada ' +
+        Math.round(distance) + ' m dari titik kantor; batasnya ' + office.radiusMeters + ' m.',
+    );
+  }
+
+  const staffFolderId = photoIds.length ? getOrCreateStaffFolder_(session).getId() : null;
+  const photoLinks = photoIds.map((id) => {
+    const file = DriveApp.getFileById(id);
+    const parents = file.getParents();
+    let belongs = false;
+    while (parents.hasNext()) {
+      if (parents.next().getId() === staffFolderId) { belongs = true; break; }
+    }
+    if (!belongs) throw new Error('Foto tidak berada di folder staf.');
+    return file.getUrl();
+  });
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Server sibuk. Coba kirim ulang presensi.');
+  try {
+    const ss = SpreadsheetApp.getActive();
+    ensureSheet_(ss, ATTENDANCE_SHEET, [
+      'Waktu', 'ID Pegawai', 'Nama', 'Jenis', 'Latitude', 'Longitude', 'Akurasi (m)',
+      'Lokasi Terdekat', 'Jarak (m)', 'Status Lokasi',
+      'ID Absensi', 'Unit Kerja', 'Jenis Absensi', 'Sesi', 'Tautan Foto Drive (JSON)', 'Offline Sync',
+    ]);
+    const sheet = ss.getSheetByName(ATTENDANCE_SHEET);
+    const statusLok = type === 'field'
+      ? 'Lapangan'
+      : (distance <= office.radiusMeters ? 'Di Lokasi' : 'Di Luar Area');
+
+    appendByHeader_(sheet, {
+      'ID Absensi': Utilities.getUuid(),
+      'Waktu': Utilities.formatDate(now, tz_(), 'yyyy-MM-dd HH:mm:ss'),
+      'ID Pegawai': actor.staffId,
+      'Nama': actor.name,
+      'Unit Kerja': actor.unit,
+      'Jenis': type === 'office' ? 'Kantor' : 'Lapangan',
+      'Jenis Absensi': type,
+      'Sesi': sessionLabel,
+      'Latitude': String(latitude),
+      'Longitude': String(longitude),
+      'Akurasi (m)': attendance.accuracy == null ? '' : String(Math.round(Number(attendance.accuracy))),
+      'Lokasi Terdekat': office.officeName,
+      'Jarak (m)': String(Math.round(distance)),
+      'Status Lokasi': statusLok,
+      'Tautan Foto Drive (JSON)': JSON.stringify(photoLinks),
+      'Offline Sync': timeInfo.usedOfflineTime || attendance.offlineQueued ? 'Ya' : 'Tidak',
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return { saved: true, session: sessionLabel, officeName: office.officeName };
+}
+
+/* ===================== LAPORAN SARANA AIR BERSIH ===================== */
+function listFacilityReports_(token) {
+  requireSession_(token);
+  const table = readTable_(SARANA_SHEET);
+  if (!table.sheet || !table.rows.length) return [];
+
+  return table.rows
+    .reverse()
+    .slice(0, 500)
+    .map((r) => {
+      let photoLinks = [];
+      const rawLinks = r['Tautan Foto Drive (JSON)'];
+      if (rawLinks) {
+        try {
+          const parsed = JSON.parse(String(rawLinks));
+          if (Array.isArray(parsed)) photoLinks = parsed;
+        } catch (e) {}
+      }
+      const pressureRaw = r['Tekanan (bar)'];
+      const latRaw = r['Latitude'];
+      const lngRaw = r['Longitude'];
+      return {
+        id: String(r['ID Laporan'] || r._row),
+        createdAt: cellToIso_(r['Waktu']),
+        staffId: String(r['ID Pegawai'] || ''),
+        staffName: String(r['Nama'] || ''),
+        unit: String(r['Unit Kerja'] || ''),
+        taskId: String(r['ID Tugas'] || ''),
+        locationPoint: String(r['Titik Kerusakan'] || ''),
+        facilityType: String(r['Jenis Sarana'] || ''),
+        hasDamage: String(r['Ada Kerusakan'] || 'Ya').trim().toUpperCase() === 'YA',
+        severity: String(r['Keparahan'] || 'Sedang'),
+        suspectedCause: String(r['Perkiraan Penyebab'] || ''),
+        waterQuality: String(r['Kualitas Air'] || 'Jernih'),
+        pressureBar: pressureRaw === '' || pressureRaw == null ? null : Number(String(pressureRaw).replace(',', '.')),
+        flowStatus: String(r['Aliran Air'] || 'Lancar'),
+        pipeDiameter: String(r['Diameter/Material'] || ''),
+        notes: String(r['Catatan'] || ''),
+        latitude: latRaw === '' || latRaw == null ? null : Number(String(latRaw).replace(',', '.')),
+        longitude: lngRaw === '' || lngRaw == null ? null : Number(String(lngRaw).replace(',', '.')),
+        photoLinks: Array.isArray(photoLinks) ? photoLinks : [],
+      };
+    });
+}
+
+function saveFacilityReport_(request) {
+  const session = requireSession_(request.token);
+  const actor = getTaskActor_(session);
+  const r = request.report || {};
+
+  const locationPoint = String(r.locationPoint || '').trim();
+  const facilityType = String(r.facilityType || '').trim();
+  if (locationPoint.length < 2) throw new Error('Titik lokasi sarana/kerusakan wajib diisi.');
+  if (!facilityType) throw new Error('Jenis sarana wajib dipilih.');
+
+  const hasDamage = r.hasDamage !== false;
+  const severity = hasDamage ? String(r.severity || 'Sedang').trim() : 'Normal';
+  const suspectedCause = hasDamage ? String(r.suspectedCause || '').trim() : '';
+  const photoIds = Array.isArray(r.photoIds) ? r.photoIds.map(String).slice(0, 2) : [];
+
+  const staffFolderId = photoIds.length ? getOrCreateStaffFolder_(session).getId() : null;
+  const photoLinks = photoIds.map((id) => {
+    const file = DriveApp.getFileById(id);
+    const parents = file.getParents();
+    let belongs = false;
+    while (parents.hasNext()) {
+      if (parents.next().getId() === staffFolderId) { belongs = true; break; }
+    }
+    if (!belongs) throw new Error('Foto sarana tidak berada di folder staf.');
+    return file.getUrl();
+  });
+
+  const timeInfo = resolveOfflineTimestamp_(r.recordedAt, Boolean(r.offlineQueued));
+  const lat = parseCoordinate_(r.latitude, -90, 90);
+  const lng = parseCoordinate_(r.longitude, -180, 180);
+  const pressure = r.pressureBar == null || r.pressureBar === '' ? '' : Number(String(r.pressureBar).replace(',', '.'));
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Laporan sarana sedang diproses. Coba kembali.');
+  try {
+    const ss = SpreadsheetApp.getActive();
+    ensureSheet_(ss, SARANA_SHEET, SARANA_HEADERS);
+    const sheet = ss.getSheetByName(SARANA_SHEET);
+
+    appendByHeader_(sheet, {
+      'ID Laporan': 'SR' + Utilities.formatDate(timeInfo.date, tz_(), 'yyMMddHHmmss') + Math.floor(Math.random() * 90 + 10),
+      'Waktu': Utilities.formatDate(timeInfo.date, tz_(), 'yyyy-MM-dd HH:mm:ss'),
+      'ID Pegawai': actor.staffId,
+      'Nama': actor.name,
+      'Unit Kerja': actor.unit,
+      'ID Tugas': String(r.taskId || '').trim().slice(0, 64),
+      'Titik Kerusakan': locationPoint.slice(0, 120),
+      'Jenis Sarana': facilityType.slice(0, 80),
+      'Ada Kerusakan': hasDamage ? 'Ya' : 'Tidak',
+      'Keparahan': severity.slice(0, 24),
+      'Perkiraan Penyebab': suspectedCause.slice(0, 150),
+      'Kualitas Air': String(r.waterQuality || 'Jernih').trim().slice(0, 40),
+      'Tekanan (bar)': Number.isFinite(pressure) ? String(pressure) : '',
+      'Aliran Air': String(r.flowStatus || 'Lancar').trim().slice(0, 40),
+      'Diameter/Material': String(r.pipeDiameter || '').trim().slice(0, 60),
+      'Catatan': String(r.notes || '').trim().slice(0, 1000),
+      'Latitude': lat == null ? '' : String(lat),
+      'Longitude': lng == null ? '' : String(lng),
+      'Tautan Foto Drive (JSON)': JSON.stringify(photoLinks),
+      'Offline Sync': timeInfo.usedOfflineTime || r.offlineQueued ? 'Ya' : 'Tidak',
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return { saved: true };
+}
+
+/* ===================== TUGAS ===================== */
+function listTasks_(token) {
+  const session = requireSession_(token);
+  const actor = getTaskActor_(session);
+  const table = readTable_(TASK_SHEET);
+  if (!table.sheet) throw new Error('Tab Tugas belum disiapkan. Jalankan setupSheets.');
+
+  const isLeader = actor.role === 'PIMPINAN' || actor.role === 'ADMIN';
+  const myId = actor.staffId.toLowerCase();
+  const tasks = table.rows
+    .filter((r) => isLeader || String(r['ID Pegawai'] || '').trim().toLowerCase() === myId)
+    .map(taskRowObjToJson_)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  return { tasks: tasks, staff: isLeader ? getActiveTaskStaff_() : [] };
+}
+
+function createTask_(request) {
+  const session = requireSession_(request.token);
+  const leader = requireLeader_(session);
+  const task = request.task || {};
+  const staffId = String(task.staffId || '').trim();
+  const title = String(task.title || '').trim();
+  const description = String(task.description || '').trim();
+  if (!staffId) throw new Error('Pilih staf penerima tugas.');
+  if (title.length < 3 || title.length > 120) throw new Error('Judul tugas harus berisi 3 sampai 120 karakter.');
+  if (description.length > 2000) throw new Error('Uraian tugas maksimal 2000 karakter.');
+
+  const staff = getActiveTaskStaff_().find((item) => item.id.toLowerCase() === staffId.toLowerCase());
+  if (!staff) throw new Error('Staf penerima tidak aktif atau tidak ditemukan.');
+  let dueAtStr = '';
+  if (task.dueAt) {
+    const parsedDueAt = new Date(task.dueAt);
+    if (!Number.isFinite(parsedDueAt.getTime())) throw new Error('Tanggal tenggat tugas tidak valid.');
+    dueAtStr = Utilities.formatDate(parsedDueAt, tz_(), 'yyyy-MM-dd');
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Tugas sedang diproses. Coba kembali.');
+  try {
+    const sheet = SpreadsheetApp.getActive().getSheetByName(TASK_SHEET);
+    if (!sheet) throw new Error('Tab Tugas belum disiapkan. Jalankan setupSheets.');
+    const nowStr = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd HH:mm:ss');
+    appendByHeader_(sheet, {
+      'ID Tugas': 'T' + Utilities.formatDate(new Date(), tz_(), 'yyMMddHHmmss') + Math.floor(Math.random() * 90 + 10),
+      'Dibuat Pada': nowStr,
+      'Dibuat': nowStr,
+      'ID Pimpinan': leader.staffId,
+      'Nama Pimpinan': leader.name,
+      'ID Pegawai': staff.id,
+      'Nama Staf': staff.name,
+      'Nama': staff.name,
+      'Judul': title,
+      'Judul Tugas': title,
+      'Deskripsi': description,
+      'Lokasi': '',
+      'Tenggat': dueAtStr,
+      'Status': 'Diberikan',
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return { created: true };
+}
+
+function acceptTask_(request) {
+  return updateTaskStatus_(request, {
+    expectedStatuses: ['Diberikan', 'Belum'],
+    nextStatus: 'Diterima',
+    buildUpdate: (nowStr) => ({ 'Diterima Pada': nowStr }),
+  });
+}
+
+function completeTask_(request) {
+  const report = String(request.report || '').trim();
+  if (report.length < 3 || report.length > 2000) {
+    throw new Error('Laporan pelaksanaan harus berisi 3 sampai 2000 karakter.');
+  }
+  return updateTaskStatus_(request, {
+    expectedStatuses: ['Diterima', 'Proses'],
+    nextStatus: 'Dilaksanakan',
+    buildUpdate: (nowStr) => ({ 'Dilaksanakan Pada': nowStr, 'Laporan Pelaksanaan': report }),
+  });
+}
+
+function verifyTask_(request) {
+  const session = requireSession_(request.token);
+  const note = String(request.note || '').trim();
+  if (note.length > 1000) throw new Error('Catatan verifikasi maksimal 1000 karakter.');
+  return updateTaskStatus_(request, {
+    session: session,
+    requireLeader: true,
+    expectedStatuses: ['Dilaksanakan', 'Selesai'],
+    nextStatus: 'Terverifikasi',
+    buildUpdate: (nowStr, leader) => ({
+      'Diverifikasi Pada': nowStr,
+      'Catatan Verifikasi': note,
+      'ID Verifikator': leader.staffId,
+      'Nama Verifikator': leader.name,
+    }),
+  });
+}
+
+function updateTaskStatus_(request, options) {
+  const session = options.session || requireSession_(request.token);
+  const actor = options.requireLeader ? requireLeader_(session) : getTaskActor_(session);
+  const taskId = String(request.taskId || '').trim();
+  if (!taskId) throw new Error('ID tugas tidak valid.');
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Tugas sedang diproses. Coba kembali.');
+  try {
+    const table = readTable_(TASK_SHEET);
+    const rec = table.rows.find((r) => String(r['ID Tugas'] || '').trim() === taskId);
+    if (!rec) throw new Error('Tugas tidak ditemukan.');
+    if (!options.requireLeader && String(rec['ID Pegawai'] || '').trim().toLowerCase() !== actor.staffId.toLowerCase()) {
+      throw new Error('Tugas ini bukan milik Anda.');
+    }
+    const curStatus = String(rec['Status'] || '').trim();
+    if (!options.expectedStatuses.includes(curStatus)) {
+      throw new Error('Status tugas sudah berubah (' + curStatus + '). Muat ulang daftar tugas.');
+    }
+    const nowStr = Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd HH:mm:ss');
+    const upd = Object.assign({}, options.buildUpdate(nowStr, actor), { 'Status': options.nextStatus });
+    updateByHeader_(table.sheet, rec._row, upd);
+  } finally {
+    lock.releaseLock();
+  }
+  return { updated: true, status: options.nextStatus };
+}
+
+function getTaskActor_(session) {
+  const rows = readTable_(STAFF_SHEET).rows;
+  if (!rows.length) throw new Error('Daftar staf belum disiapkan oleh admin.');
+  const targetId = String(session.staffId || '').trim().toLowerCase();
+  const row = rows.find((r) => String(r['ID Pegawai'] || '').trim().toLowerCase() === targetId);
+  if (!row || !isActive_(row['Aktif'])) {
+    throw new Error('Akun staf tidak aktif atau tidak ditemukan.');
+  }
+  return {
+    staffId: String(row['ID Pegawai']).trim(),
+    name: String(row['Nama'] || '').trim(),
+    unit: String(row['Unit Kerja'] || '').trim(),
+    role: normalizeRole_(row['Peran']),
+    lokasi: String(row['Lokasi Kerja'] || '').trim(),
+  };
+}
+
+function requireLeader_(session) {
+  const leader = getTaskActor_(session);
+  if (leader.role !== 'PIMPINAN' && leader.role !== 'ADMIN') {
+    throw new Error('Hanya akun PIMPINAN atau Admin yang dapat melakukan tindakan ini.');
+  }
+  return leader;
+}
+
+function getActiveTaskStaff_() {
+  return readTable_(STAFF_SHEET).rows
+    .filter((r) => {
+      const id = String(r['ID Pegawai'] || '').trim();
+      const role = normalizeRole_(r['Peran']);
+      return id && isActive_(r['Aktif']) && role !== 'PIMPINAN' && role !== 'ADMIN';
+    })
+    .map((r) => ({ id: String(r['ID Pegawai']).trim(), name: String(r['Nama'] || '').trim(), unit: String(r['Unit Kerja'] || '').trim() }));
+}
+
+function taskRowObjToJson_(r) {
+  return {
+    id: String(r['ID Tugas'] || ''),
+    createdAt: cellToIso_(r['Dibuat Pada'] || r['Dibuat']),
+    assignerId: String(r['ID Pimpinan'] || ''),
+    assignerName: String(r['Nama Pimpinan'] || ''),
+    staffId: String(r['ID Pegawai'] || ''),
+    staffName: String(r['Nama Staf'] || r['Nama'] || ''),
+    title: String(r['Judul'] || r['Judul Tugas'] || ''),
+    description: String(r['Deskripsi'] || ''),
+    dueAt: cellToIso_(r['Tenggat']),
+    status: String(r['Status'] || 'Diberikan'),
+    acceptedAt: cellToIso_(r['Diterima Pada']),
+    completedAt: cellToIso_(r['Dilaksanakan Pada']),
+    report: String(r['Laporan Pelaksanaan'] || ''),
+    verifiedAt: cellToIso_(r['Diverifikasi Pada']),
+    verificationNote: String(r['Catatan Verifikasi'] || ''),
+    verifierId: String(r['ID Verifikator'] || ''),
+    verifierName: String(r['Nama Verifikator'] || ''),
+  };
+}
+
+function normalizeRole_(value) {
+  const role = String(value || '').trim().toUpperCase();
+  if (role === 'PIMPINAN') return 'PIMPINAN';
+  if (role === 'ADMIN') return 'ADMIN';
+  return 'STAF';
+}
+
+/* ===================== FOTO DRIVE & PROFIL ===================== */
+function uploadPhoto_(request) {
+  const staff = requireSession_(request.token);
+  const image = decodeImage_(request);
+  const safeName = String(request.name || 'bukti.jpg').replace(/[^\w.-]/g, '_');
+  const folder = getOrCreateStaffFolder_(staff);
+  const file = folder.createFile(Utilities.newBlob(image.bytes, image.mimeType, safeName));
+  return { id: file.getId(), url: file.getUrl() };
+}
+
+function updateProfilePhoto_(request) {
+  const staff = requireSession_(request.token);
+  const image = decodeImage_(request);
+  const folder = getOrCreateStaffFolder_(staff);
+  const extension = image.mimeType.split('/')[1];
+  const timestamp = Utilities.formatDate(new Date(), tz_(), 'yyyyMMdd_HHmmss');
+  const file = folder.createFile(Utilities.newBlob(image.bytes, image.mimeType, 'foto_profil_' + timestamp + '.' + extension));
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    file.setTrashed(true);
+    throw new Error('Foto profil sedang diperbarui. Coba kembali.');
+  }
+  let oldPhotoId;
+  try {
+    const properties = PropertiesService.getScriptProperties();
+    const photoMap = getProfilePhotoMap_();
+    oldPhotoId = photoMap[staff.staffId];
+    photoMap[staff.staffId] = file.getId();
+    properties.setProperty(PROFILE_PHOTO_MAP_KEY, JSON.stringify(photoMap));
+  } finally {
+    lock.releaseLock();
+  }
+
+  if (oldPhotoId && oldPhotoId !== file.getId()) {
+    try { DriveApp.getFileById(oldPhotoId).setTrashed(true); } catch (e) {}
+  }
+  return { id: file.getId() };
+}
+
+function getProfilePhoto_(request) {
+  const staff = requireSession_(request.token);
+  const photoId = getProfilePhotoId_(staff.staffId);
+  if (!photoId) throw new Error('Foto profil belum diatur.');
+
+  const file = DriveApp.getFileById(photoId);
+  const folderId = getOrCreateStaffFolder_(staff).getId();
+  const parents = file.getParents();
+  let belongs = false;
+  while (parents.hasNext()) {
+    if (parents.next().getId() === folderId) { belongs = true; break; }
+  }
+  if (!belongs) throw new Error('Foto profil tidak berada di folder staf.');
+
+  const blob = file.getBlob();
+  return { mimeType: blob.getContentType(), base64: Utilities.base64Encode(blob.getBytes()) };
+}
+
+function decodeImage_(request) {
+  const mimeType = String(request.mimeType || '');
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(mimeType)) {
+    throw new Error('Format foto harus JPG, PNG, atau WEBP.');
+  }
+  const bytes = Utilities.base64Decode(String(request.base64 || ''));
+  if (!bytes.length || bytes.length > MAX_PHOTO_BYTES) {
+    throw new Error('Ukuran setiap foto harus lebih kecil dari 4 MB.');
+  }
+  return { mimeType: mimeType, bytes: bytes };
+}
+
+function getOrCreateStaffFolder_(staff) {
+  const safeId = String(staff.staffId || '').trim().replace(/[^\w.-]/g, '_');
+  const safeName = String(staff.name || '').trim().replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ');
+  if (!safeId || !safeName) throw new Error('Identitas staf tidak valid.');
+
+  const folderName = 'DV001_' + safeId + ' ' + safeName;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) throw new Error('Folder staf sedang dibuat. Coba unggah kembali.');
+  try {
+    const root = DriveApp.getFolderById(DRIVE_ROOT_FOLDER_ID);
+    const prefix = 'DV001_' + safeId + ' ';
+    const folders = root.getFolders();
+    let staffFolder = null;
+    while (folders.hasNext()) {
+      const candidate = folders.next();
+      if (candidate.getName().startsWith(prefix)) { staffFolder = candidate; break; }
+    }
+    if (!staffFolder) staffFolder = root.createFolder(folderName);
+    else if (staffFolder.getName() !== folderName) staffFolder.setName(folderName);
+    return staffFolder;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getProfilePhotoMap_() {
+  const value = PropertiesService.getScriptProperties().getProperty(PROFILE_PHOTO_MAP_KEY);
+  return value ? JSON.parse(value) : {};
+}
+
+function getProfilePhotoId_(staffId) {
+  return getProfilePhotoMap_()[String(staffId)] || null;
+}
+
+/* ===================== UTIL KRIPTO, JARAK & SHEET ===================== */
+function distanceMeters_(latA, lngA, latB, lngB) {
+  const rad = (deg) => deg * Math.PI / 180;
+  const dLat = rad(latB - latA), dLng = rad(lngB - lngA);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(latA)) * Math.cos(rad(latB)) * Math.sin(dLng / 2) ** 2;
+  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function logout_(token) {
+  if (token) CacheService.getScriptCache().remove('session_' + token);
+  return { loggedOut: true };
+}
+
+function requireSession_(token) {
+  if (!token) throw new Error('Sesi berakhir. Silakan masuk kembali.');
+  const session = CacheService.getScriptCache().get('session_' + token);
+  if (!session) throw new Error('Sesi berakhir. Silakan masuk kembali.');
+  return JSON.parse(session);
+}
+
+function hashPin_(salt, pin) {
+  const digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    salt + ':' + pin + ':' + getPepper_(),
+    Utilities.Charset.UTF_8,
+  );
+  return digestToHex_(digest);
+}
+
+function verifyPin_(salt, pin, storedHash) {
+  const stored = String(storedHash || '');
+  if (stored.indexOf('v2$') === 0) return safeEquals_(hashDashboardPin_(salt, pin), stored);
+  return safeEquals_(hashPin_(salt, pin), stored) || safeEquals_(hashLegacyPin_(salt, pin), stored);
+}
+
+function hashDashboardPin_(salt, pin) {
+  const pepper = PropertiesService.getScriptProperties().getProperty('PEPPER');
+  if (!pepper) {
+    throw new Error('Properti Script PEPPER pada Apps Script Mobile belum disamakan dengan Dashboard Admin.');
+  }
+  const key = Utilities.newBlob(pepper + String(salt)).getBytes();
+  let digest = Utilities.newBlob(String(pin)).getBytes();
+  for (let i = 0; i < DASHBOARD_PIN_HASH_ROUNDS; i++) {
+    digest = Utilities.computeHmacSha256Signature(digest, key);
+  }
+  return 'v2$' + digestToHex_(digest);
+}
+
+function hashLegacyPin_(salt, pin) {
+  return digestToHex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(salt) + String(pin), Utilities.Charset.UTF_8));
+}
+
+function digestToHex_(digest) {
+  return digest.map((byte) => ('0' + ((byte + 256) % 256).toString(16)).slice(-2)).join('');
+}
+
+function safeEquals_(left, right) {
+  left = String(left); right = String(right);
+  if (left.length !== right.length) return false;
+  let diff = 0;
+  for (let i = 0; i < left.length; i++) diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return diff === 0;
+}
+
+function getPepper_() {
+  const properties = PropertiesService.getScriptProperties();
+  let pepper = properties.getProperty('PIN_PEPPER');
+  if (!pepper) {
+    pepper = Utilities.getUuid() + Utilities.getUuid();
+    properties.setProperty('PIN_PEPPER', pepper);
+  }
+  return pepper;
+}
+
+function isActive_(value) {
+  return ['TRUE', 'YA', 'AKTIF', '1'].includes(String(value).trim().toUpperCase());
+}
+
+function ensureSheet_(spreadsheet, name, headers) {
+  let sheet = spreadsheet.getSheetByName(name);
+  if (!sheet) sheet = spreadsheet.insertSheet(name);
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+    return;
+  }
+  const columnCount = Math.max(sheet.getLastColumn(), 1);
+  const existing = sheet.getRange(1, 1, 1, columnCount).getDisplayValues()[0].map((h) => String(h).trim());
+  headers.forEach((header) => {
+    if (existing.includes(header)) return;
+    const col = sheet.getLastColumn() + 1;
+    sheet.getRange(1, col).setValue(header).setFontWeight('bold');
+    existing.push(header);
+  });
+}
+
+function jsonOutput_(value) {
+  return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
+}

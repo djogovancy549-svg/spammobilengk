@@ -51,7 +51,7 @@ class SheetsApi {
 
     companion object {
         const val SERVER_URL =
-            "https://script.google.com/macros/s/AKfycbwUO6frAtOdm4_1f6S9j2HJPVhMD9JlmG0-h77CDdWbgK-ho8G9bc2zCSwg1QCaoEk/exec"
+            "https://script.google.com/macros/s/AKfycbyHHFTXqE3TkBM5NZCs2cByp9z_SotWCtt6hxy5YOes0Eti3RexaFIrMTUKSeKoeBNY/exec"
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -824,6 +824,154 @@ class SheetsApi {
             }
             postObject(dashPayload)
         }
+    }
+
+    suspend fun listAllAttendanceForLeader(token: String): LeaderAttendanceSummary {
+        val payload = JSONObject().apply {
+            put("action", "listSemuaAbsensi")
+            put("token", token)
+        }
+        val data = postObject(payload)
+        val absArr = data.optJSONArray("absensi") ?: JSONArray()
+        val records = ArrayList<AttendanceRecord>(absArr.length())
+        for (i in 0 until absArr.length()) {
+            val obj = absArr.optJSONObject(i) ?: continue
+            val rawTime = obj.optString("Waktu").ifBlank { obj.optString("time") }
+            val parsedTime = parseServerDate(rawTime) ?: Date()
+            val rawType = obj.optString("Jenis Absensi")
+                .ifBlank { obj.optString("Jenis") }
+                .ifBlank { obj.optString("type") }
+            val type = if (rawType.equals("field", ignoreCase = true) ||
+                rawType.equals("Lapangan", ignoreCase = true) ||
+                rawType.equals("Pulang", ignoreCase = true)
+            ) {
+                AttendanceType.field
+            } else {
+                AttendanceType.office
+            }
+            val rawLinks = obj.optString("Tautan Foto Drive (JSON)")
+            val links = mutableListOf<String>()
+            if (rawLinks.startsWith("[")) {
+                runCatching {
+                    val jArr = JSONArray(rawLinks)
+                    for (j in 0 until jArr.length()) {
+                        SecurityUtils.sanitizeHttpsUrl(jArr.optString(j))?.let { links.add(it) }
+                    }
+                }
+            }
+            val dist = obj.optNullableString("Jarak (m)")?.replace(",", ".")?.toDoubleOrNull()
+                ?: obj.optNullableDouble("Jarak (m)")
+                ?: obj.optNullableDouble("jarak")
+            val lat = obj.optNullableString("Latitude")?.replace(",", ".")?.toDoubleOrNull()
+                ?: obj.optNullableDouble("Latitude")
+            val lng = obj.optNullableString("Longitude")?.replace(",", ".")?.toDoubleOrNull()
+                ?: obj.optNullableDouble("Longitude")
+            val acc = (obj.optNullableString("Akurasi (m)")?.replace(",", ".")?.toDoubleOrNull()
+                ?: obj.optNullableDouble("Akurasi (m)"))?.toFloat()
+            val cal = Calendar.getInstance().apply { time = parsedTime }
+            val session = AttendanceSession.fromServerLabel(obj.optNullableString("Sesi"))?.label
+                ?: AttendanceSession.at(cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE))?.label
+
+            records.add(
+                AttendanceRecord(
+                    id = obj.optString("ID Absensi").ifBlank { "${parsedTime.time}_$i" },
+                    type = type,
+                    time = parsedTime,
+                    staffId = obj.optString("ID Pegawai").ifBlank { obj.optString("staffId") },
+                    staffName = obj.optString("Nama").ifBlank { obj.optString("staffName") },
+                    unit = obj.optString("Unit Kerja").ifBlank { obj.optString("unit") },
+                    latitude = lat,
+                    longitude = lng,
+                    accuracy = acc,
+                    photoLinks = links,
+                    session = session,
+                    locationName = obj.optNullableString("Lokasi Terdekat") ?: obj.optNullableString("lokasi"),
+                    locationStatus = obj.optNullableString("Status Lokasi") ?: obj.optNullableString("status"),
+                    distanceMeters = dist
+                )
+            )
+        }
+        return LeaderAttendanceSummary(
+            dateText = data.optString("tanggal"),
+            totalStaff = data.optInt("totalStaf", 0),
+            presentToday = data.optInt("totalHadirHariIni", records.size),
+            records = records.sortedByDescending { it.time.time }
+        )
+    }
+
+    suspend fun sendWarningLetter(
+        token: String,
+        warning: WarningLetter
+    ): String {
+        if (warning.staffId.isBlank() && warning.staffName.isBlank()) {
+            throw ApiException("Pilih staf penerima Surat Peringatan.")
+        }
+        if (warning.reason.trim().length < 3) {
+            throw ApiException("Alasan penerbitan SP wajib diisi (minimal 3 karakter).")
+        }
+        val spObj = JSONObject().apply {
+            if (warning.id.isNotBlank()) put("id", warning.id.trim())
+            put("idPegawai", warning.staffId.trim())
+            put("namaPegawai", warning.staffName.trim())
+            put("jenisSP", warning.spType.trim().ifBlank { "SP1" })
+            put("alasan", warning.reason.trim())
+            if (warning.period.isNotBlank()) put("periode", warning.period.trim())
+            put("tundaGaji", warning.salaryDelayed)
+        }
+        val payload = JSONObject().apply {
+            put("action", "kirimSP")
+            put("token", token)
+            put("sp", spObj)
+        }
+        val data = postObject(payload)
+        return data.optString("status").ifBlank { "SP berhasil diterbitkan dan tersimpan." }
+    }
+
+    /**
+     * Memuat riwayat SP jika endpoint `listSP` sudah tersedia di Code.gs.
+     * Mengembalikan null jika server belum mengaktifkan action `listSP`.
+     */
+    suspend fun listWarningLetters(token: String): List<WarningLetter>? {
+        val payload = JSONObject().apply {
+            put("action", "listSP")
+            put("token", token)
+        }
+        val array = try {
+            postArray(payload)
+        } catch (e: ApiException) {
+            if (isUnknownActionError(e)) return null else throw e
+        }
+        val list = ArrayList<WarningLetter>(array.length())
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val rawTime = obj.optString("Waktu Terbit")
+                .ifBlank { obj.optString("issuedAt") }
+                .ifBlank { obj.optString("createdAt") }
+            val parsedDate = parseServerDate(rawTime)
+            val tundaRaw = obj.optString("Tunda Gaji")
+                .ifBlank { obj.optString("tundaGaji") }
+                .trim()
+            val delayed = obj.optBoolean("salaryDelayed", false) ||
+                obj.optBoolean("tundaGaji", false) ||
+                tundaRaw.equals("Ya", ignoreCase = true) ||
+                tundaRaw.equals("true", ignoreCase = true)
+
+            list.add(
+                WarningLetter(
+                    id = obj.optString("ID SP").ifBlank { obj.optString("id").ifBlank { "SP-$i" } },
+                    issuedAt = parsedDate,
+                    issuedAtText = rawTime,
+                    staffId = obj.optString("ID Pegawai").ifBlank { obj.optString("idPegawai").ifBlank { obj.optString("staffId") } },
+                    staffName = obj.optString("Nama Staf").ifBlank { obj.optString("namaPegawai").ifBlank { obj.optString("staffName") } },
+                    spType = obj.optString("Jenis SP").ifBlank { obj.optString("jenisSP").ifBlank { obj.optString("spType", "SP1") } },
+                    reason = obj.optString("Alasan").ifBlank { obj.optString("alasan").ifBlank { obj.optString("reason") } },
+                    period = obj.optString("Periode").ifBlank { obj.optString("periode").ifBlank { obj.optString("period") } },
+                    salaryDelayed = delayed,
+                    issuedBy = obj.optString("Diterbitkan Oleh").ifBlank { obj.optString("issuedBy", "Pimpinan BLUD SPAM") }
+                )
+            )
+        }
+        return list.sortedByDescending { it.issuedAt?.time ?: 0L }
     }
 
     suspend fun logout(token: String) {

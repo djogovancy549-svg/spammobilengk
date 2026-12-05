@@ -39,6 +39,8 @@ fun HomeScreen(
     tasksLoading: Boolean,
     banners: List<BannerSlide>,
     performance: StaffPerformance?,
+    warningLettersCount: Int = 0,
+    leaderAttendance: LeaderAttendanceSummary? = null,
     isOnline: Boolean = true,
     pendingSyncCount: Int = 0,
     isSyncing: Boolean = false,
@@ -455,6 +457,106 @@ fun HomeScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (staff.isLeader) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onNavigateTab(7) }
+                            .testTag("home_leader_sp_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .background(Color(0xFFFEE2E2), RoundedCornerShape(14.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Gavel,
+                                    contentDescription = null,
+                                    tint = Color(0xFFB91C1C),
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Panel Pimpinan & Surat Peringatan",
+                                    style = TextStyle(color = DarkNavy, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                )
+                                val attSummary = if (leaderAttendance != null && leaderAttendance.totalStaff > 0) {
+                                    "Hadir hari ini: ${leaderAttendance.presentToday}/${leaderAttendance.totalStaff} • $warningLettersCount SP"
+                                } else {
+                                    "Pantau absensi staf & terbitkan Surat Peringatan (SP)"
+                                }
+                                Text(
+                                    text = attSummary,
+                                    style = TextStyle(color = MutedText, fontSize = 11.5.sp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Buka Panel Pimpinan",
+                                tint = MutedText
+                            )
+                        }
+                    }
+                } else if (warningLettersCount > 0 || performance?.salaryDelayed == true || performance?.category.equals("Kritis", true)) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFFFEF2F2),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable { onNavigateTab(7) }
+                            .testTag("home_staff_sp_alert_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = Color(0xFFDC2626),
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (warningLettersCount > 0) {
+                                        "Ada $warningLettersCount Surat Peringatan (SP)"
+                                    } else {
+                                        "Status Pembinaan / Peringatan Kinerja"
+                                    },
+                                    style = TextStyle(color = Color(0xFF991B1B), fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Ketuk untuk melihat detail surat peringatan dari pimpinan",
+                                    style = TextStyle(color = Color(0xFFB91C1C), fontSize = 11.5.sp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = "Buka Surat Peringatan",
+                                tint = Color(0xFFB91C1C)
+                            )
                         }
                     }
                 }

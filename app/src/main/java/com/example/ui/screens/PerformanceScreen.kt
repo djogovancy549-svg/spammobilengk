@@ -50,6 +50,8 @@ fun PerformanceScreen(
     performance: StaffPerformance?,
     error: String?,
     isLoading: Boolean,
+    warningCount: Int = 0,
+    onOpenWarnings: (() -> Unit)? = null,
     onOpenMenu: () -> Unit,
     onChangePeriod: (String) -> Unit,
     onRefresh: () -> Unit
@@ -257,6 +259,36 @@ fun PerformanceScreen(
                     // 2. Status Penggajian / Evaluasi
                     item {
                         SalaryStatusBanner(performance = performance, catColor = catColor)
+                    }
+
+                    if (onOpenWarnings != null && (warningCount > 0 || performance.salaryDelayed || performance.category.equals("Kritis", true))) {
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenWarnings,
+                                border = BorderStroke(1.dp, Color(0xFFFCA5A5)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0xFFFEF2F2),
+                                    contentColor = Color(0xFFB91C1C)
+                                ),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("performance_open_sp_button")
+                            ) {
+                                Icon(Icons.Rounded.Gavel, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (warningCount > 0) {
+                                        "Lihat Surat Peringatan ($warningCount SP)"
+                                    } else {
+                                        "Lihat Halaman Surat Peringatan (SP)"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                            }
+                        }
                     }
 
                     // 3. Ringkasan Hari Kerja & Kehadiran

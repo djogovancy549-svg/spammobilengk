@@ -1,5 +1,5 @@
 const SERVER_URL =
-  "https://script.google.com/macros/s/AKfycbyMWISoK5ekOny59ff3KF8tEAni1xVn_H9-pMhC-XwUSALKofCY54nMV_a5PB0q6Rge/exec";
+  "https://script.google.com/macros/s/AKfycbyHHFTXqE3TkBM5NZCs2cByp9z_SotWCtt6hxy5YOes0Eti3RexaFIrMTUKSeKoeBNY/exec";
 
 const DEFAULT_OFFICE = {
   latitude: -8.56070875531895,

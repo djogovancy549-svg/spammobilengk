@@ -113,11 +113,17 @@ fun MainAppContainer() {
     var serverRecords by remember { mutableStateOf<List<AttendanceRecord>>(emptyList()) }
     var serverTasks by remember { mutableStateOf<List<StaffTask>>(emptyList()) }
     var serverFacilityReports by remember { mutableStateOf<List<FacilityReport>>(emptyList()) }
+    var leaderAttendanceSummary by remember { mutableStateOf<LeaderAttendanceSummary?>(null) }
+    var loadingLeaderAttendance by remember { mutableStateOf(false) }
+    var loadingWarnings by remember { mutableStateOf(false) }
+    var submittingWarning by remember { mutableStateOf(false) }
+    var listSpSupported by remember { mutableStateOf(true) }
 
     val records = remember { mutableStateListOf<AttendanceRecord>() }
     val tasks = remember { mutableStateListOf<StaffTask>() }
     val assignees = remember { mutableStateListOf<TaskAssignee>() }
     val facilityReports = remember { mutableStateListOf<FacilityReport>() }
+    val warningLetters = remember { mutableStateListOf<WarningLetter>() }
 
     var tabIndex by remember { mutableIntStateOf(0) }
     var attendanceTargetType by remember { mutableStateOf<AttendanceType?>(null) }
@@ -212,10 +218,12 @@ fun MainAppContainer() {
         serverRecords = emptyList()
         serverTasks = emptyList()
         serverFacilityReports = emptyList()
+        leaderAttendanceSummary = null
         records.clear()
         tasks.clear()
         assignees.clear()
         facilityReports.clear()
+        warningLetters.clear()
         performance = null
         attendanceTargetType = null
         tabIndex = 0
@@ -319,6 +327,54 @@ fun MainAppContainer() {
                 performanceError = e.message ?: "Gagal memuat kinerja."
             } finally {
                 loadingPerformance = false
+            }
+        }
+    }
+
+    val refreshWarningLetters: suspend (String) -> Unit = { activeToken ->
+        if (activeToken == OfflineSyncStore.OFFLINE_TOKEN || !networkMonitor.refresh()) {
+            warningLetters.clear()
+            warningLetters.addAll(offlineStore.loadWarningLettersCache())
+        } else {
+            loadingWarnings = true
+            try {
+                val remote = sheetsApi.listWarningLetters(activeToken)
+                if (remote != null) {
+                    listSpSupported = true
+                    warningLetters.clear()
+                    warningLetters.addAll(remote)
+                    offlineStore.saveWarningLettersCache(remote)
+                } else {
+                    listSpSupported = false
+                    warningLetters.clear()
+                    warningLetters.addAll(offlineStore.loadWarningLettersCache())
+                }
+            } catch (e: SessionExpiredException) {
+                handleSessionExpired(e.message ?: "Sesi berakhir. Silakan masuk kembali.")
+            } catch (_: NetworkUnavailableException) {
+                warningLetters.clear()
+                warningLetters.addAll(offlineStore.loadWarningLettersCache())
+            } catch (_: Exception) {
+                warningLetters.clear()
+                warningLetters.addAll(offlineStore.loadWarningLettersCache())
+            } finally {
+                loadingWarnings = false
+            }
+        }
+    }
+
+    val refreshLeaderAttendance: suspend (String) -> Unit = { activeToken ->
+        if (activeToken != OfflineSyncStore.OFFLINE_TOKEN && networkMonitor.refresh()) {
+            loadingLeaderAttendance = true
+            try {
+                leaderAttendanceSummary = sheetsApi.listAllAttendanceForLeader(activeToken)
+            } catch (e: SessionExpiredException) {
+                handleSessionExpired(e.message ?: "Sesi berakhir. Silakan masuk kembali.")
+            } catch (_: NetworkUnavailableException) {
+            } catch (e: Exception) {
+                showToast(e.message ?: "Gagal memuat pantauan absensi pimpinan.")
+            } finally {
+                loadingLeaderAttendance = false
             }
         }
     }
@@ -474,10 +530,12 @@ fun MainAppContainer() {
             serverRecords = emptyList()
             serverTasks = emptyList()
             serverFacilityReports = emptyList()
+            leaderAttendanceSummary = null
             records.clear()
             tasks.clear()
             assignees.clear()
             facilityReports.clear()
+            warningLetters.clear()
             performance = null
             performanceError = null
             attendanceTargetType = null
@@ -545,6 +603,8 @@ fun MainAppContainer() {
             serverRecords = offlineStore.loadAttendanceCache()
             serverTasks = offlineStore.loadTasksCache()
             serverFacilityReports = offlineStore.loadFacilityReportsCache()
+            warningLetters.clear()
+            warningLetters.addAll(offlineStore.loadWarningLettersCache())
             rebuildMergedLists(offlineSession.staff.id)
             showToast("Masuk Mode Offline. Absensi & laporan tersimpan aman hingga sinyal tersedia.")
             true
@@ -599,6 +659,10 @@ fun MainAppContainer() {
                     launch { refreshTasks(session.token, loadedStaff.isLeader) }
                     launch { refreshFacilityReports(session.token) }
                     launch { refreshPerformance(session.token, performancePeriod) }
+                    launch { refreshWarningLetters(session.token) }
+                    if (loadedStaff.isLeader) {
+                        launch { refreshLeaderAttendance(session.token) }
+                    }
                 } catch (_: NetworkUnavailableException) {
                     if (!enterOfflineSession(staffId, pin)) {
                         loginError = "Server tidak terjangkau (offline) dan belum ada sesi offline tersimpan untuk ID & PIN ini."
@@ -700,11 +764,20 @@ fun MainAppContainer() {
         return
     }
 
-    val drawerItems = remember {
+    val isCurrentLeader = staff?.isLeader == true
+    val drawerItems = remember(isCurrentLeader) {
         listOf(
             DrawerNavItem(0, "Beranda", "Ringkasan & presensi cepat", Icons.Rounded.Home, PrimaryBlue, "drawer_home"),
             DrawerNavItem(1, "Tugas", "Penugasan operasional", Icons.Rounded.Assignment, Color(0xFFD97706), "drawer_tasks"),
             DrawerNavItem(6, "Laporan Sarana", "Kerusakan & air bersih", Icons.Rounded.Plumbing, Color(0xFFE11D48), "drawer_facility_reports"),
+            DrawerNavItem(
+                7,
+                if (isCurrentLeader) "Pimpinan & SP" else "Surat Peringatan",
+                if (isCurrentLeader) "Pantauan absensi & terbitkan SP" else "Catatan pembinaan & SP",
+                if (isCurrentLeader) Icons.Rounded.Gavel else Icons.Rounded.WarningAmber,
+                Color(0xFFB91C1C),
+                "drawer_warning_letters"
+            ),
             DrawerNavItem(2, "Kinerja", "Skor & pencapaian", Icons.Rounded.Insights, Color(0xFF7C3AED), "drawer_performance"),
             DrawerNavItem(3, "Riwayat", "Catatan absensi harian", Icons.Rounded.History, AccentCyan, "drawer_history"),
             DrawerNavItem(4, "Profil", "Data & foto pegawai", Icons.Rounded.Person, EmeraldGreen, "drawer_profile"),
@@ -942,6 +1015,16 @@ fun MainAppContainer() {
             val knownPoints = remember(facilityReports.toList()) {
                 facilityReports.map { it.locationPoint.trim() }.filter { it.isNotBlank() }.distinct().take(12)
             }
+            val myWarningCount = remember(warningLetters.toList(), currentStaff.id, currentStaff.name, currentStaff.isLeader) {
+                if (currentStaff.isLeader) {
+                    warningLetters.size
+                } else {
+                    warningLetters.count { w ->
+                        (currentStaff.id.isNotBlank() && w.staffId.equals(currentStaff.id, ignoreCase = true)) ||
+                            (currentStaff.name.isNotBlank() && w.staffName.equals(currentStaff.name, ignoreCase = true))
+                    }
+                }
+            }
             when (tabIndex) {
                 0 -> HomeScreen(
                     records = records,
@@ -951,6 +1034,8 @@ fun MainAppContainer() {
                     tasksLoading = loadingTasks,
                     banners = banners,
                     performance = performance,
+                    warningLettersCount = myWarningCount,
+                    leaderAttendance = leaderAttendanceSummary,
                     isOnline = isOnline,
                     pendingSyncCount = pendingSyncCount,
                     isSyncing = syncingOfflineQueue,
@@ -978,6 +1063,10 @@ fun MainAppContainer() {
                             refreshTasks(activeToken, isLeader)
                             refreshFacilityReports(activeToken)
                             refreshPerformance(activeToken, performancePeriod)
+                            refreshWarningLetters(activeToken)
+                            if (isLeader) {
+                                refreshLeaderAttendance(activeToken)
+                            }
                             if (networkMonitor.refresh() && activeToken != OfflineSyncStore.OFFLINE_TOKEN) {
                                 showToast("Data disinkronkan dengan Google Sheets.")
                             }
@@ -1209,6 +1298,8 @@ fun MainAppContainer() {
                     performance = performance,
                     error = performanceError,
                     isLoading = loadingPerformance,
+                    warningCount = myWarningCount,
+                    onOpenWarnings = { tabIndex = 7 },
                     onOpenMenu = openDrawer,
                     onChangePeriod = { nextPeriod ->
                         performancePeriod = nextPeriod
@@ -1377,6 +1468,54 @@ fun MainAppContainer() {
                                 showToast(e.message ?: "Gagal mengirim laporan sarana.")
                             } finally {
                                 loadingFacilityReports = false
+                            }
+                        }
+                    }
+                )
+                7 -> WarningLetterScreen(
+                    staff = currentStaff,
+                    warnings = warningLetters,
+                    assignees = assignees,
+                    leaderAttendance = leaderAttendanceSummary,
+                    performance = performance,
+                    defaultPeriod = performancePeriod,
+                    isLoadingWarnings = loadingWarnings,
+                    isLoadingAttendance = loadingLeaderAttendance,
+                    isSubmittingWarning = submittingWarning,
+                    listSpSupported = listSpSupported,
+                    onOpenMenu = openDrawer,
+                    onRefresh = {
+                        val activeToken = token ?: return@WarningLetterScreen
+                        coroutineScope.launch {
+                            refreshWarningLetters(activeToken)
+                            if (currentStaff.isLeader) {
+                                refreshTasks(activeToken, true)
+                                refreshLeaderAttendance(activeToken)
+                            }
+                        }
+                    },
+                    onIssueWarning = { warning, onSuccess ->
+                        val activeToken = token ?: return@WarningLetterScreen
+                        if (activeToken == OfflineSyncStore.OFFLINE_TOKEN || !networkMonitor.refresh()) {
+                            showToast("Penerbitan Surat Peringatan (SP) memerlukan koneksi internet.")
+                            return@WarningLetterScreen
+                        }
+                        submittingWarning = true
+                        coroutineScope.launch {
+                            try {
+                                val statusMsg = sheetsApi.sendWarningLetter(activeToken, warning)
+                                val updatedCache = offlineStore.prependWarningLetterCache(warning)
+                                warningLetters.clear()
+                                warningLetters.addAll(updatedCache)
+                                onSuccess()
+                                showToast(statusMsg)
+                                refreshWarningLetters(activeToken)
+                            } catch (e: SessionExpiredException) {
+                                handleSessionExpired(e.message ?: "Sesi berakhir. Silakan masuk kembali.")
+                            } catch (e: Exception) {
+                                showToast(e.message ?: "Gagal menerbitkan Surat Peringatan.")
+                            } finally {
+                                submittingWarning = false
                             }
                         }
                     }

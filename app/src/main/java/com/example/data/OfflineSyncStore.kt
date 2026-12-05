@@ -29,6 +29,7 @@ class OfflineSyncStore(private val context: Context) {
         private const val KEY_FACILITY_CACHE = "cached_facility_reports"
         private const val KEY_ATTENDANCE_CACHE = "cached_attendance_records"
         private const val KEY_TASKS_CACHE = "cached_tasks"
+        private const val KEY_WARNINGS_CACHE = "cached_warning_letters"
         private const val KEY_SESSION_CACHE = "cached_offline_session"
         const val OFFLINE_TOKEN = "__OFFLINE_MODE_TOKEN__"
     }
@@ -694,6 +695,60 @@ class OfflineSyncStore(private val context: Context) {
                     longitude = if (obj.has("longitude") && !obj.isNull("longitude")) obj.optDouble("longitude") else null,
                     photoLinks = links,
                     isOfflinePending = false
+                )
+            )
+        }
+        return list
+    }
+
+    // ---------- Local Cache for Warning Letters (SP) ----------
+
+    @Synchronized
+    fun saveWarningLettersCache(warnings: List<WarningLetter>) {
+        val arr = JSONArray()
+        warnings.take(200).forEach { w ->
+            arr.put(JSONObject().apply {
+                put("id", w.id)
+                if (w.issuedAt != null) put("issuedAtMs", w.issuedAt.time)
+                put("issuedAtText", w.issuedAtText)
+                put("staffId", w.staffId)
+                put("staffName", w.staffName)
+                put("spType", w.spType)
+                put("reason", w.reason)
+                put("period", w.period)
+                put("salaryDelayed", w.salaryDelayed)
+                put("issuedBy", w.issuedBy)
+            })
+        }
+        prefs.edit().putString(KEY_WARNINGS_CACHE, arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun prependWarningLetterCache(warning: WarningLetter): List<WarningLetter> {
+        val updated = listOf(warning) + loadWarningLettersCache().filterNot { it.id == warning.id }
+        saveWarningLettersCache(updated)
+        return updated
+    }
+
+    @Synchronized
+    fun loadWarningLettersCache(): List<WarningLetter> {
+        val raw = prefs.getString(KEY_WARNINGS_CACHE, null) ?: return emptyList()
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        val list = mutableListOf<WarningLetter>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            list.add(
+                WarningLetter(
+                    id = obj.optString("id"),
+                    issuedAt = if (obj.has("issuedAtMs")) Date(obj.optLong("issuedAtMs")) else null,
+                    issuedAtText = obj.optString("issuedAtText"),
+                    staffId = obj.optString("staffId"),
+                    staffName = obj.optString("staffName"),
+                    spType = obj.optString("spType", "SP1"),
+                    reason = obj.optString("reason"),
+                    period = obj.optString("period"),
+                    salaryDelayed = obj.optBoolean("salaryDelayed", false),
+                    issuedBy = obj.optString("issuedBy", "Pimpinan BLUD SPAM")
                 )
             )
         }

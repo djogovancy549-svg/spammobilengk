@@ -449,3 +449,22 @@ data class PendingOfflineTaskCompletion(
     val lastError: String? = null
 )
 
+data class WarningLetter(
+    val id: String,
+    val issuedAt: Date? = null,
+    val issuedAtText: String = "",
+    val staffId: String,
+    val staffName: String,
+    val spType: String = "SP1",
+    val reason: String = "",
+    val period: String = "",
+    val salaryDelayed: Boolean = false,
+    val issuedBy: String = "Pimpinan BLUD SPAM"
+)
+
+data class LeaderAttendanceSummary(
+    val dateText: String,
+    val totalStaff: Int,
+    val presentToday: Int,
+    val records: List<AttendanceRecord>
+)
