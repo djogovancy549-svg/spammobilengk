@@ -12,6 +12,7 @@ import androidx.compose.material.icons.outlined.Badge
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -35,6 +36,7 @@ fun StaffLoginScreen(
     loading: Boolean,
     cooldownSeconds: Int = 0,
     isRootedWarning: Boolean = false,
+    securityWarningMessage: String? = null,
     serverError: String?,
     onClearError: () -> Unit,
     onLogin: (String, String) -> Unit
@@ -204,7 +206,12 @@ fun StaffLoginScreen(
                             singleLine = true
                         )
 
-                        if (isRootedWarning) {
+                        val effectiveSecurityWarning = securityWarningMessage ?: if (isRootedWarning) {
+                            "Peringatan keamanan: perangkat terdeteksi memiliki akses root. Pastikan hanya menginstal aplikasi resmi."
+                        } else {
+                            null
+                        }
+                        if (effectiveSecurityWarning != null) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -213,7 +220,7 @@ fun StaffLoginScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Peringatan keamanan: perangkat terdeteksi memiliki akses root. Pastikan hanya menginstal aplikasi resmi.",
+                                    text = effectiveSecurityWarning,
                                     color = Color(0xFF92400E),
                                     style = TextStyle(fontSize = 11.5.sp, fontWeight = FontWeight.Medium),
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -283,6 +290,25 @@ fun StaffLoginScreen(
                                     style = TextStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 )
                             }
+                        }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = EmeraldGreen,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Terenkripsi AES-256 & HTTPS • Anti-Overlay Aktif",
+                                style = TextStyle(color = MutedText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            )
                         }
                     }
                 }

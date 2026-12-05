@@ -641,7 +641,7 @@ private fun AttendanceDetailBottomSheet(
                     if (mapUrl != null) {
                         Spacer(modifier = Modifier.height(6.dp))
                         OutlinedButton(
-                            onClick = { uriHandler.openUri(mapUrl) },
+                            onClick = { runCatching { uriHandler.openUri(mapUrl) } },
                             shape = RoundedCornerShape(14.dp),
                             border = BorderStroke(1.dp, PrimaryBlue.copy(alpha = 0.4f)),
                             modifier = Modifier
@@ -680,7 +680,7 @@ private fun AttendanceDetailBottomSheet(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .clickable { uriHandler.openUri(safeUrl) }
+                                        .clickable { runCatching { uriHandler.openUri(safeUrl) } }
                                         .testTag("history_photo_link_$idx")
                                 ) {
                                     Row(

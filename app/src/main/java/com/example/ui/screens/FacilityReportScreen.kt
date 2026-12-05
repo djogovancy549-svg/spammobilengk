@@ -894,7 +894,7 @@ private fun HotspotAnalysisCard(
                     )
                     if (mapUrl != null) {
                         OutlinedButton(
-                            onClick = { uriHandler.openUri(mapUrl) },
+                            onClick = { runCatching { uriHandler.openUri(mapUrl) } },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)

@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
-import android.util.Log
 import com.example.R
 import com.example.model.BannerSlide
 import com.example.model.StaffProfile
@@ -20,12 +19,46 @@ class LocalMediaStore(private val context: Context) {
     companion object {
         const val MAX_BANNERS = 5
         private const val KEY_LAST_STAFF_ID = "last_staff_id"
+        private const val CAMERA_TEMP_DIR = "cam_tmp"
     }
 
-    fun getLastStaffId(): String = prefs.getString(KEY_LAST_STAFF_ID, "")?.trim().orEmpty()
+    private fun putEncrypted(key: String, value: String) {
+        prefs.edit().putString(key, SecurityUtils.encryptString(value)).apply()
+    }
+
+    private fun getDecrypted(key: String): String? {
+        val stored = prefs.getString(key, null) ?: return null
+        return SecurityUtils.decryptString(stored)
+    }
+
+    fun getLastStaffId(): String = getDecrypted(KEY_LAST_STAFF_ID)?.trim().orEmpty()
 
     fun saveLastStaffId(staffId: String) {
-        prefs.edit().putString(KEY_LAST_STAFF_ID, staffId.trim()).apply()
+        putEncrypted(KEY_LAST_STAFF_ID, SecurityUtils.sanitizeTextInput(staffId, maxLength = 64, allowNewlines = false))
+    }
+
+    fun createCameraTempFile(prefix: String): File {
+        val dir = File(context.cacheDir, CAMERA_TEMP_DIR).apply {
+            if (!exists()) mkdirs()
+        }
+        val cutoff = System.currentTimeMillis() - 3_600_000L
+        dir.listFiles()?.forEach { old ->
+            if (old.isFile && old.lastModified() < cutoff) {
+                runCatching { old.delete() }
+            }
+        }
+        val safePrefix = SecurityUtils.sanitizeIdForFilename(prefix)
+        return SecurityUtils.resolveSafeChildFile(dir, "${safePrefix}_${System.currentTimeMillis()}.jpg")
+    }
+
+    fun cleanupCameraTempFile(uri: Uri?) {
+        if (uri == null) return
+        val name = uri.lastPathSegment ?: return
+        val dir = File(context.cacheDir, CAMERA_TEMP_DIR)
+        runCatching {
+            val f = SecurityUtils.resolveSafeChildFile(dir, name)
+            if (f.exists()) f.delete()
+        }
     }
 
     private fun defaultBanners(): List<BannerSlide> = listOf(
@@ -64,16 +97,15 @@ class LocalMediaStore(private val context: Context) {
     private fun isInsideFilesDir(path: String?): Boolean {
         if (path.isNullOrBlank()) return false
         return runCatching {
-            val base = context.filesDir.canonicalPath
             val f = File(path)
-            f.exists() && f.canonicalPath.startsWith(base + File.separator)
+            f.exists() && SecurityUtils.isFileInsideDir(context.filesDir, f)
         }.getOrDefault(false)
     }
 
     fun loadStaffWithOverrides(base: StaffProfile): StaffProfile {
         val safeKey = SecurityUtils.sanitizeIdForFilename(base.id)
         val prefix = "staff_${safeKey}_"
-        val photoPath = prefs.getString("${prefix}photo_path", null)
+        val photoPath = getDecrypted("${prefix}photo_path")
             ?.takeIf { isInsideFilesDir(it) }
         return base.copy(
             profilePhotoPath = photoPath
@@ -84,9 +116,9 @@ class LocalMediaStore(private val context: Context) {
         val safeKey = SecurityUtils.sanitizeIdForFilename(staff.id)
         val prefix = "staff_${safeKey}_"
         prefs.edit()
-            .putString("${prefix}name", staff.name)
-            .putString("${prefix}unit", staff.unit)
-            .putString("${prefix}role", staff.role)
+            .putString("${prefix}name", SecurityUtils.encryptString(SecurityUtils.sanitizeTextInput(staff.name, 120, false)))
+            .putString("${prefix}unit", SecurityUtils.encryptString(SecurityUtils.sanitizeTextInput(staff.unit, 120, false)))
+            .putString("${prefix}role", SecurityUtils.encryptString(SecurityUtils.sanitizeTextInput(staff.role, 60, false)))
             .apply()
         return staff
     }
@@ -98,6 +130,9 @@ class LocalMediaStore(private val context: Context) {
     }
 
     fun saveProfilePhotoBytes(staff: StaffProfile, bytes: ByteArray): StaffProfile? {
+        if (!SecurityUtils.isValidImageBytes(bytes)) return null
+        val sanitizedJpeg = reencodeSanitizedJpeg(bytes, maxDimension = 1024, quality = 85) ?: return null
+
         val oldPath = staff.profilePhotoPath
         val safeId = SecurityUtils.sanitizeIdForFilename(staff.id)
         val destFile = SecurityUtils.resolveSafeChildFile(
@@ -106,17 +141,15 @@ class LocalMediaStore(private val context: Context) {
         )
         return try {
             FileOutputStream(destFile).use { output ->
-                output.write(bytes)
+                output.write(sanitizedJpeg)
             }
             if (isInsideFilesDir(oldPath) && oldPath != destFile.absolutePath) {
                 runCatching { File(oldPath!!).delete() }
             }
-            prefs.edit()
-                .putString("staff_${safeId}_photo_path", destFile.absolutePath)
-                .apply()
+            putEncrypted("staff_${safeId}_photo_path", destFile.absolutePath)
             staff.copy(profilePhotoPath = destFile.absolutePath)
-        } catch (e: Exception) {
-            Log.e("LocalMediaStore", "Failed to save profile photo bytes", e)
+        } catch (_: Exception) {
+            runCatching { destFile.delete() }
             null
         }
     }
@@ -147,6 +180,9 @@ class LocalMediaStore(private val context: Context) {
             if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
                 return null
             }
+            if (boundsOptions.outWidth > 16_000 || boundsOptions.outHeight > 16_000) {
+                return null
+            }
 
             var inSampleSize = 1
             while (
@@ -172,7 +208,6 @@ class LocalMediaStore(private val context: Context) {
             bitmap.recycle()
             val bytes = output.toByteArray()
             if (bytes.size > 3_500_000) {
-                // Extra compression pass if still large for Apps Script 4 MB limit
                 val reDecoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return bytes
                 val smallerOut = ByteArrayOutputStream()
                 reDecoded.compress(Bitmap.CompressFormat.JPEG, 60, smallerOut)
@@ -181,8 +216,35 @@ class LocalMediaStore(private val context: Context) {
             } else {
                 bytes
             }
-        } catch (e: Exception) {
-            Log.e("LocalMediaStore", "Failed to compress image", e)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun reencodeSanitizedJpeg(
+        rawBytes: ByteArray,
+        maxDimension: Int,
+        quality: Int
+    ): ByteArray? {
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 12_000 || bounds.outHeight > 12_000) {
+                return null
+            }
+            var inSampleSize = 1
+            while (bounds.outWidth / inSampleSize > maxDimension * 2 || bounds.outHeight / inSampleSize > maxDimension * 2) {
+                inSampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+            val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts) ?: return null
+            val scaled = scaleBitmapDown(bmp, maxDimension)
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            if (scaled != bmp) scaled.recycle()
+            bmp.recycle()
+            out.toByteArray()
+        } catch (_: Exception) {
             null
         }
     }
@@ -217,30 +279,34 @@ class LocalMediaStore(private val context: Context) {
 
     fun saveBannerImage(slotIndex: Int, uri: Uri): BannerSlide? {
         if (slotIndex !in 0 until MAX_BANNERS) return null
+        // Decode & re-encode to strip metadata and guarantee valid image format
+        val sanitizedJpeg = compressImageToJpeg(uri, maxDimension = 1600, quality = 85) ?: return null
         val oldPath = prefs.getString("banner_${slotIndex}_path", null)
         val destFile = SecurityUtils.resolveSafeChildFile(
             context.filesDir,
             "banner_${slotIndex}_${System.currentTimeMillis()}.jpg"
         )
-        if (!copyUriToFile(uri, destFile)) return null
-
-        if (isInsideFilesDir(oldPath) && oldPath != destFile.absolutePath) {
-            runCatching { File(oldPath!!).delete() }
+        return try {
+            FileOutputStream(destFile).use { output -> output.write(sanitizedJpeg) }
+            if (isInsideFilesDir(oldPath) && oldPath != destFile.absolutePath) {
+                runCatching { File(oldPath!!).delete() }
+            }
+            prefs.edit()
+                .putString("banner_${slotIndex}_path", destFile.absolutePath)
+                .putBoolean("banner_${slotIndex}_active", true)
+                .apply()
+            loadBanners()[slotIndex]
+        } catch (_: Exception) {
+            runCatching { destFile.delete() }
+            null
         }
-
-        prefs.edit()
-            .putString("banner_${slotIndex}_path", destFile.absolutePath)
-            .putBoolean("banner_${slotIndex}_active", true)
-            .apply()
-
-        return loadBanners()[slotIndex]
     }
 
     fun updateBannerMeta(slotIndex: Int, title: String, subtitle: String, isActive: Boolean): List<BannerSlide> {
         if (slotIndex in 0 until MAX_BANNERS) {
             prefs.edit()
-                .putString("banner_${slotIndex}_title", title)
-                .putString("banner_${slotIndex}_subtitle", subtitle)
+                .putString("banner_${slotIndex}_title", SecurityUtils.sanitizeTextInput(title, 80, false))
+                .putString("banner_${slotIndex}_subtitle", SecurityUtils.sanitizeTextInput(subtitle, 160, false))
                 .putBoolean("banner_${slotIndex}_active", isActive)
                 .apply()
         }
@@ -260,31 +326,5 @@ class LocalMediaStore(private val context: Context) {
                 .apply()
         }
         return loadBanners()
-    }
-
-    private fun copyUriToFile(uri: Uri, destFile: File): Boolean {
-        return try {
-            val maxBytes = 6 * 1024 * 1024L
-            var total = 0L
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(destFile).use { output ->
-                    val buffer = ByteArray(8192)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        total += read
-                        if (total > maxBytes) {
-                            runCatching { destFile.delete() }
-                            return false
-                        }
-                        output.write(buffer, 0, read)
-                    }
-                }
-            }
-            destFile.exists() && destFile.length() > 0
-        } catch (_: Exception) {
-            runCatching { destFile.delete() }
-            false
-        }
     }
 }

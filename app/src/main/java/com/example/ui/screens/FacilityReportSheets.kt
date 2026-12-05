@@ -199,12 +199,13 @@ fun CreateFacilityReportSheet(
 
     val camLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
         val uri = pendingCamUri
-        if (ok && uri != null) addPhotoUris(listOf(uri))
+        if (ok && uri != null) addPhotoUris(listOf(uri)) else mediaStore.cleanupCameraTempFile(uri)
+        pendingCamUri = null
     }
 
     val camPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
-            val file = File(context.cacheDir, "sarana_cam_${System.currentTimeMillis()}.jpg")
+            val file = mediaStore.createCameraTempFile("sarana_cam")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             pendingCamUri = uri
             camLauncher.launch(uri)
@@ -513,7 +514,7 @@ fun CreateFacilityReportSheet(
                 FilledTonalButton(
                     onClick = {
                         if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                            val file = File(context.cacheDir, "sarana_cam_${System.currentTimeMillis()}.jpg")
+                            val file = mediaStore.createCameraTempFile("sarana_cam")
                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
                             pendingCamUri = uri
                             camLauncher.launch(uri)
@@ -717,7 +718,7 @@ fun FacilityReportDetailSheet(
                 )
                 if (mapUrl != null) {
                     OutlinedButton(
-                        onClick = { uriHandler.openUri(mapUrl) },
+                        onClick = { runCatching { uriHandler.openUri(mapUrl) } },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
                     ) {
@@ -740,7 +741,7 @@ fun FacilityReportDetailSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { uriHandler.openUri(safe) }
+                                    .clickable { runCatching { uriHandler.openUri(safe) } }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

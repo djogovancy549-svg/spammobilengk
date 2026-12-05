@@ -130,6 +130,41 @@ function esc(str) {
     .replace(/"/g, "&quot;");
 }
 
+function safeHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || "").trim());
+    if (u.protocol !== "https:") return null;
+    const host = u.hostname.toLowerCase();
+    const allowed = [
+      "drive.google.com",
+      "docs.google.com",
+      "lh3.googleusercontent.com",
+      "maps.google.com",
+      "script.google.com",
+      "script.googleusercontent.com",
+    ];
+    if (
+      allowed.some((d) => host === d || host.endsWith("." + d)) ||
+      (host === "www.google.com" && u.pathname.startsWith("/maps"))
+    ) {
+      return u.toString();
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function safeImageDataUrl(raw) {
+  const s = String(raw || "").trim();
+  return /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s)
+    ? s
+    : null;
+}
+
+let loginFailCount = 0;
+let loginLockUntil = 0;
+
 function distanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371000;
   const rad = Math.PI / 180;
@@ -700,8 +735,9 @@ function renderTopBar() {
     .map((p) => p[0] || "")
     .join("")
     .toUpperCase();
-  const avatarContent = state.profilePhotoDataUrl
-    ? `<img src="${state.profilePhotoDataUrl}" alt="Profil" />`
+  const safeAvatar = safeImageDataUrl(state.profilePhotoDataUrl);
+  const avatarContent = safeAvatar
+    ? `<img src="${safeAvatar}" alt="Profil" />`
     : esc(initials);
 
   return `
@@ -776,8 +812,9 @@ function renderHome() {
       <div id="banner-track" class="banner-track" style="transform: translateX(-${state.bannerIndex * 100}%)">
         ${state.banners
           .map((b) => {
-            const bgStyle = b.image
-              ? `background-image: url('${b.image}')`
+            const safeImg = safeImageDataUrl(b.image);
+            const bgStyle = safeImg
+              ? `background-image: url('${safeImg}')`
               : `background: ${b.bg}`;
             return `
               <div class="banner-slide" style="${bgStyle}">
@@ -904,10 +941,12 @@ function renderAttendanceRow(r) {
       ${
         r.photoLinks?.length
           ? `<div style="margin-top:6px;">${r.photoLinks
-              .map(
-                (url, i) =>
-                  `<a href="${esc(url)}" target="_blank" rel="noopener" style="font-size:0.8rem; color:var(--primary); margin-right:10px;">Foto ${i + 1} ↗</a>`
-              )
+              .map((url, i) => {
+                const safe = safeHttpsUrl(url);
+                return safe
+                  ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem; color:var(--primary); margin-right:10px;">Foto ${i + 1} ↗</a>`
+                  : "";
+              })
               .join("")}</div>`
           : ""
       }
@@ -1197,7 +1236,7 @@ function renderProfilePage() {
   return `
     <section class="card" style="text-align:center;">
       <div class="profile-avatar-lg">
-        ${state.profilePhotoDataUrl ? `<img src="${state.profilePhotoDataUrl}" alt="Foto Profil" />` : esc(initials)}
+        ${safeImageDataUrl(state.profilePhotoDataUrl) ? `<img src="${safeImageDataUrl(state.profilePhotoDataUrl)}" alt="Foto Profil" />` : esc(initials)}
       </div>
       <h3>${esc(state.staff?.name || "-")}</h3>
       <p class="muted">${esc(state.staff?.id || "")} • ${esc(state.staff?.unit || "-")} (${esc(state.staff?.role || "STAF")})</p>
@@ -1285,6 +1324,13 @@ function bindLoginEvents() {
 
   form?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const now = Date.now();
+    if (loginLockUntil > now) {
+      const waitSec = Math.ceil((loginLockUntil - now) / 1000);
+      errBox.textContent = `Terlalu banyak percobaan gagal. Tunggu ${waitSec} detik lagi.`;
+      errBox.classList.remove("hidden");
+      return;
+    }
     const id = document.getElementById("staff-id").value.trim();
     const pin = pinInput.value.trim();
     errBox.classList.add("hidden");
@@ -1292,6 +1338,8 @@ function bindLoginEvents() {
     submitBtn.textContent = "Memeriksa...";
     try {
       const session = await api.login(id, pin);
+      loginFailCount = 0;
+      loginLockUntil = 0;
       state.token = session.token;
       state.staff = session.staff;
       state.officeConfig = session.officeConfig;
@@ -1305,7 +1353,13 @@ function bindLoginEvents() {
       refreshAllData();
       startBannerAutoSlide();
     } catch (err) {
-      errBox.textContent = err.message || "Gagal masuk.";
+      loginFailCount += 1;
+      if (loginFailCount >= 5) {
+        loginLockUntil = Date.now() + 30000;
+        errBox.textContent = "Terlalu banyak percobaan masuk gagal. Tunggu 30 detik sebelum mencoba lagi.";
+      } else {
+        errBox.textContent = err.message || "Gagal masuk.";
+      }
       errBox.classList.remove("hidden");
       submitBtn.disabled = false;
       submitBtn.textContent = "Masuk Sekarang";

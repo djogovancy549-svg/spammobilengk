@@ -29,6 +29,8 @@ import com.example.model.AttendanceSession
 import com.example.model.OfficeAttendanceConfig
 import com.example.model.StaffPerformance
 import com.example.model.StaffProfile
+import com.example.security.DeviceSecurityStatus
+import com.example.security.SecurityUtils
 import com.example.ui.theme.*
 import kotlin.math.roundToInt
 
@@ -282,6 +284,7 @@ private fun SystemInfoTabContent(
     val radiusMeters = (officeConfig?.radiusMeters ?: 35.0).roundToInt()
     val officeName = officeConfig?.officeName ?: "Kantor Pusat (Mbay)"
     val fieldRefRadius = (officeConfig?.effectiveFieldSesi1ReferenceRadiusMeters() ?: 2000.0).roundToInt()
+    val securityStatus = remember { SecurityUtils.inspectDeviceSecurity() }
 
     // 3 Quick Snapshot Tiles
     Row(
@@ -403,6 +406,37 @@ private fun SystemInfoTabContent(
                 style = TextStyle(color = DarkNavy, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold),
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
             )
+        }
+    }
+
+    // Cybersecurity & Data Protection Card
+    InfoSectionCard(
+        title = "Keamanan Siber & Perlindungan Data",
+        icon = Icons.Rounded.Security,
+        iconColor = EmeraldGreen,
+        iconBg = Color(0xFFDCFCE7)
+    ) {
+        InfoDetailRow("Jalur Jaringan", "HTTPS/TLS Terverifikasi (Host Resmi)")
+        InfoDetailRow("Penyimpanan Lokal", "Enkripsi AES-256-GCM (Keystore)")
+        InfoDetailRow("Perlindungan Sentuhan", "Anti-Overlay & Privasi Recent Apps")
+        InfoDetailRow("Validasi Lokasi", "Anti-Fake GPS & Batas Radius")
+        InfoDetailRow(
+            "Integritas Perangkat",
+            if (securityStatus.hasAnyWarning) "Perlu Perhatian (Root/Debugger)" else "Aman & Terverifikasi"
+        )
+        securityStatus.summaryMessage()?.let { warn ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = Color(0xFFFFFBEB),
+                border = BorderStroke(1.dp, Color(0xFFFDE68A)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = warn,
+                    style = TextStyle(color = Color(0xFF92400E), fontSize = 11.sp),
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
     }
 

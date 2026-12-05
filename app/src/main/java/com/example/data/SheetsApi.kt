@@ -15,6 +15,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -32,6 +33,8 @@ class SheetsApi {
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
+        .cache(null)
+        .retryOnConnectionFailure(false)
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .followRedirects(true)
         .followSslRedirects(true)
@@ -52,6 +55,20 @@ class SheetsApi {
     companion object {
         const val SERVER_URL =
             "https://script.google.com/macros/s/AKfycbxYWADoBt-yu4KYkiStuMTk_r0Xdv2Hd8LaT5H0DlDpZvadMME8ZYwAthuynBqWuUwj/exec"
+        private const val MAX_RESPONSE_BYTES = 5 * 1024 * 1024
+        private const val MAX_UPLOAD_PHOTO_BYTES = 4 * 1024 * 1024
+        private val ALLOWED_IMAGE_MIME_TYPES = setOf("image/jpeg", "image/png", "image/webp")
+    }
+
+    private fun requireValidToken(token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty() ||
+            clean == OfflineSyncStore.OFFLINE_TOKEN ||
+            clean.length > 512 ||
+            clean.any { it.isISOControl() || it.isWhitespace() }
+        ) {
+            throw SessionExpiredException("Token sesi tidak valid. Silakan masuk kembali.")
+        }
     }
 
     suspend fun login(staffId: String, pin: String): LoginSessionData {
@@ -157,6 +174,7 @@ class SheetsApi {
     }
 
     suspend fun getAttendance(token: String): List<AttendanceRecord> {
+        requireValidToken(token)
         val mobilePayload = JSONObject().apply {
             put("action", "listAttendance")
             put("token", token)
@@ -233,16 +251,24 @@ class SheetsApi {
         mimeType: String,
         bytes: ByteArray
     ): PhotoUploadResult {
+        requireValidToken(token)
+        if (bytes.isEmpty() || bytes.size > MAX_UPLOAD_PHOTO_BYTES || !SecurityUtils.isValidImageBytes(bytes)) {
+            throw ApiException("Format atau ukuran file foto tidak valid (maks. 4 MB).")
+        }
+        val safeMime = mimeType.trim().lowercase(Locale.US).takeIf { it in ALLOWED_IMAGE_MIME_TYPES }
+            ?: "image/jpeg"
+        val safeName = SecurityUtils.sanitizeIdForFilename(name.substringBeforeLast(".")) + ".jpg"
+
         val payload = JSONObject().apply {
             put("action", "uploadPhoto")
             put("token", token)
-            put("name", name)
-            put("mimeType", mimeType)
+            put("name", safeName)
+            put("mimeType", safeMime)
             put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
         val data = postObject(payload)
-        val id = data.optString("id")
-        val url = data.optString("url")
+        val id = SecurityUtils.sanitizeTextInput(data.optString("id"), 128, false)
+        val url = SecurityUtils.sanitizeHttpsUrl(data.optString("url")).orEmpty()
         if (id.isBlank()) {
             throw ApiException("Server tidak mengembalikan ID foto Google Drive.")
         }
@@ -259,6 +285,7 @@ class SheetsApi {
         photoIds: List<String>,
         recordedAtMs: Long? = null
     ) {
+        requireValidToken(token)
         if (!SecurityUtils.isValidCoordinate(latitude, longitude)) {
             throw ApiException("Koordinat GPS tidak valid.")
         }
@@ -369,22 +396,30 @@ class SheetsApi {
         mimeType: String,
         bytes: ByteArray
     ): String? {
+        requireValidToken(token)
+        if (bytes.isEmpty() || bytes.size > MAX_UPLOAD_PHOTO_BYTES || !SecurityUtils.isValidImageBytes(bytes)) {
+            throw ApiException("Format atau ukuran foto profil tidak valid.")
+        }
+        val safeMime = mimeType.trim().lowercase(Locale.US).takeIf { it in ALLOWED_IMAGE_MIME_TYPES }
+            ?: "image/jpeg"
+        val safeName = SecurityUtils.sanitizeIdForFilename(name.substringBeforeLast(".")) + ".jpg"
         val payload = JSONObject().apply {
             put("action", "updateProfilePhoto")
             put("token", token)
-            put("name", name)
-            put("mimeType", mimeType)
+            put("name", safeName)
+            put("mimeType", safeMime)
             put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
         }
         return try {
             val data = postObject(payload)
-            data.optString("id").ifBlank { null }
+            SecurityUtils.sanitizeTextInput(data.optString("id"), 128, false).ifBlank { null }
         } catch (e: ApiException) {
             if (isUnknownActionError(e)) null else throw e
         }
     }
 
     suspend fun getProfilePhoto(token: String): ByteArray? {
+        requireValidToken(token)
         val payload = JSONObject().apply {
             put("action", "getProfilePhoto")
             put("token", token)
@@ -392,13 +427,19 @@ class SheetsApi {
         return try {
             val data = postObject(payload)
             val base64Str = data.optString("base64")
-            if (base64Str.isBlank()) null else Base64.decode(base64Str, Base64.DEFAULT)
+            if (base64Str.isBlank()) {
+                null
+            } else {
+                val decoded = runCatching { Base64.decode(base64Str, Base64.DEFAULT) }.getOrNull()
+                decoded?.takeIf { SecurityUtils.isValidImageBytes(it) }
+            }
         } catch (e: ApiException) {
             if (isUnknownActionError(e)) null else throw e
         }
     }
 
     suspend fun listTasks(token: String, isLeader: Boolean = false): TaskDirectory {
+        requireValidToken(token)
         val mobilePayload = JSONObject().apply {
             put("action", "listTasks")
             put("token", token)
@@ -503,10 +544,17 @@ class SheetsApi {
         description: String,
         dueAt: Date?
     ) {
+        requireValidToken(token)
+        val cleanStaffId = SecurityUtils.sanitizeTextInput(staffId, 64, false)
+        val cleanTitle = SecurityUtils.neutralizeFormulaInjection(title, 160)
+        val cleanDesc = SecurityUtils.neutralizeFormulaInjection(description, 1000)
+        if (cleanStaffId.isEmpty() || cleanTitle.isEmpty()) {
+            throw ApiException("Penerima dan judul tugas wajib diisi.")
+        }
         val taskObj = JSONObject().apply {
-            put("staffId", staffId.trim())
-            put("title", title.trim())
-            put("description", description.trim())
+            put("staffId", cleanStaffId)
+            put("title", cleanTitle)
+            put("description", cleanDesc)
             if (dueAt != null) {
                 put("dueAt", formatIsoUtc(dueAt))
             }
@@ -522,9 +570,9 @@ class SheetsApi {
             if (!isUnknownActionError(e)) throw e
             val dueYmd = if (dueAt != null) SimpleDateFormat("yyyy-MM-dd", Locale.US).format(dueAt) else ""
             val dashObj = JSONObject().apply {
-                put("idPegawai", staffId.trim())
-                put("judul", title.trim())
-                put("deskripsi", description.trim())
+                put("idPegawai", cleanStaffId)
+                put("judul", cleanTitle)
+                put("deskripsi", cleanDesc)
                 put("lokasi", "")
                 put("tenggat", dueYmd)
                 put("status", "Belum")
@@ -538,10 +586,12 @@ class SheetsApi {
     }
 
     suspend fun acceptTask(token: String, taskId: String) {
+        requireValidToken(token)
+        val cleanTaskId = SecurityUtils.sanitizeTextInput(taskId, 64, false)
         val payload = JSONObject().apply {
             put("action", "acceptTask")
             put("token", token)
-            put("taskId", taskId)
+            put("taskId", cleanTaskId)
         }
         try {
             postObject(payload)
@@ -551,7 +601,7 @@ class SheetsApi {
                 put("name", "setStatus")
                 put("token", token)
                 put("args", JSONArray().apply {
-                    put(taskId)
+                    put(cleanTaskId)
                     put("Proses")
                 })
             })
@@ -559,11 +609,14 @@ class SheetsApi {
     }
 
     suspend fun completeTask(token: String, taskId: String, report: String) {
+        requireValidToken(token)
+        val cleanTaskId = SecurityUtils.sanitizeTextInput(taskId, 64, false)
+        val cleanReport = SecurityUtils.neutralizeFormulaInjection(report, 1000)
         val payload = JSONObject().apply {
             put("action", "completeTask")
             put("token", token)
-            put("taskId", taskId)
-            put("report", report.trim())
+            put("taskId", cleanTaskId)
+            put("report", cleanReport)
         }
         try {
             postObject(payload)
@@ -573,7 +626,7 @@ class SheetsApi {
                 put("name", "setStatus")
                 put("token", token)
                 put("args", JSONArray().apply {
-                    put(taskId)
+                    put(cleanTaskId)
                     put("Selesai")
                 })
             })
@@ -581,11 +634,14 @@ class SheetsApi {
     }
 
     suspend fun verifyTask(token: String, taskId: String, note: String) {
+        requireValidToken(token)
+        val cleanTaskId = SecurityUtils.sanitizeTextInput(taskId, 64, false)
+        val cleanNote = SecurityUtils.neutralizeFormulaInjection(note, 500)
         val payload = JSONObject().apply {
             put("action", "verifyTask")
             put("token", token)
-            put("taskId", taskId)
-            put("note", note.trim())
+            put("taskId", cleanTaskId)
+            put("note", cleanNote)
         }
         try {
             postObject(payload)
@@ -595,7 +651,7 @@ class SheetsApi {
                 put("name", "setStatus")
                 put("token", token)
                 put("args", JSONArray().apply {
-                    put(taskId)
+                    put(cleanTaskId)
                     put("Selesai")
                 })
             })
@@ -603,6 +659,7 @@ class SheetsApi {
     }
 
     suspend fun getMyPerformance(token: String, period: String): StaffPerformance = coroutineScope {
+        requireValidToken(token)
         val currentDeferred = async { fetchPerformancePeriod(token, period) }
         val prevPeriod = previousMonthPeriod(period)
         val prevDeferred = async {
@@ -687,6 +744,7 @@ class SheetsApi {
     }
 
     suspend fun listFacilityReports(token: String): List<FacilityReport> {
+        requireValidToken(token)
         val mobilePayload = JSONObject().apply {
             put("action", "listFacilityReports")
             put("token", token)
@@ -768,6 +826,7 @@ class SheetsApi {
         recordedAtMs: Long? = null,
         onStatus: (String) -> Unit = {}
     ) {
+        requireValidToken(token)
         val uploadedPhotoIds = mutableListOf<String>()
         val photosToUpload = photos.take(2)
         for ((idx, photo) in photosToUpload.withIndex()) {
@@ -787,17 +846,17 @@ class SheetsApi {
 
         onStatus("Menyimpan laporan sarana...")
         val reportObj = JSONObject().apply {
-            put("taskId", taskId.trim())
-            put("locationPoint", locationPoint.trim())
-            put("facilityType", facilityType.trim())
+            put("taskId", SecurityUtils.sanitizeTextInput(taskId, 64, false))
+            put("locationPoint", SecurityUtils.neutralizeFormulaInjection(locationPoint, 160))
+            put("facilityType", SecurityUtils.sanitizeTextInput(facilityType, 80, false))
             put("hasDamage", hasDamage)
-            put("severity", severity.trim())
-            put("suspectedCause", suspectedCause.trim())
-            put("waterQuality", waterQuality.trim())
-            if (pressureBar != null) put("pressureBar", pressureBar)
-            put("flowStatus", flowStatus.trim())
-            put("pipeDiameter", pipeDiameter.trim())
-            put("notes", notes.trim())
+            put("severity", SecurityUtils.sanitizeTextInput(severity, 40, false))
+            put("suspectedCause", SecurityUtils.neutralizeFormulaInjection(suspectedCause, 160))
+            put("waterQuality", SecurityUtils.sanitizeTextInput(waterQuality, 60, false))
+            if (pressureBar != null && pressureBar.isFinite()) put("pressureBar", pressureBar)
+            put("flowStatus", SecurityUtils.sanitizeTextInput(flowStatus, 60, false))
+            put("pipeDiameter", SecurityUtils.neutralizeFormulaInjection(pipeDiameter, 80))
+            put("notes", SecurityUtils.neutralizeFormulaInjection(notes, 1000))
             if (latitude != null && longitude != null && SecurityUtils.isValidCoordinate(latitude, longitude)) {
                 put("latitude", latitude)
                 put("longitude", longitude)
@@ -827,6 +886,7 @@ class SheetsApi {
     }
 
     suspend fun listAllAttendanceForLeader(token: String): LeaderAttendanceSummary {
+        requireValidToken(token)
         val payload = JSONObject().apply {
             put("action", "listSemuaAbsensi")
             put("token", token)
@@ -903,19 +963,25 @@ class SheetsApi {
         token: String,
         warning: WarningLetter
     ): String {
-        if (warning.staffId.isBlank() && warning.staffName.isBlank()) {
+        requireValidToken(token)
+        val cleanStaffId = SecurityUtils.sanitizeTextInput(warning.staffId, 64, false)
+        val cleanStaffName = SecurityUtils.neutralizeFormulaInjection(warning.staffName, 120)
+        val cleanReason = SecurityUtils.neutralizeFormulaInjection(warning.reason, 1000)
+        val cleanSpType = SecurityUtils.sanitizeTextInput(warning.spType, 16, false).ifBlank { "SP1" }
+        val cleanPeriod = SecurityUtils.sanitizeTextInput(warning.period, 16, false)
+        if (cleanStaffId.isBlank() && cleanStaffName.isBlank()) {
             throw ApiException("Pilih staf penerima Surat Peringatan.")
         }
-        if (warning.reason.trim().length < 3) {
+        if (cleanReason.length < 3) {
             throw ApiException("Alasan penerbitan SP wajib diisi (minimal 3 karakter).")
         }
         val spObj = JSONObject().apply {
-            if (warning.id.isNotBlank()) put("id", warning.id.trim())
-            put("idPegawai", warning.staffId.trim())
-            put("namaPegawai", warning.staffName.trim())
-            put("jenisSP", warning.spType.trim().ifBlank { "SP1" })
-            put("alasan", warning.reason.trim())
-            if (warning.period.isNotBlank()) put("periode", warning.period.trim())
+            if (warning.id.isNotBlank()) put("id", SecurityUtils.sanitizeTextInput(warning.id, 64, false))
+            put("idPegawai", cleanStaffId)
+            put("namaPegawai", cleanStaffName)
+            put("jenisSP", cleanSpType)
+            put("alasan", cleanReason)
+            if (cleanPeriod.isNotBlank()) put("periode", cleanPeriod)
             put("tundaGaji", warning.salaryDelayed)
         }
         val payload = JSONObject().apply {
@@ -932,6 +998,7 @@ class SheetsApi {
      * Mengembalikan null jika server belum mengaktifkan action `listSP`.
      */
     suspend fun listWarningLetters(token: String): List<WarningLetter>? {
+        requireValidToken(token)
         val actions = listOf("listSP", "listSp", "listSuratPeringatan", "getSP")
         var envelope: JSONObject? = null
         for (act in actions) {
@@ -1029,8 +1096,16 @@ class SheetsApi {
 
                 try {
                     client.newCall(request).execute().use { response ->
-                        response.code to response.body?.string().orEmpty()
+                        val bodyStream = response.body?.byteStream()
+                        val bodyText = if (bodyStream != null) {
+                            readBoundedUtf8(bodyStream, MAX_RESPONSE_BYTES)
+                        } else {
+                            ""
+                        }
+                        response.code to bodyText
                     }
+                } catch (e: ApiException) {
+                    throw e
                 } catch (_: IOException) {
                     throw NetworkUnavailableException("Tidak ada koneksi internet atau server tidak terjangkau.")
                 }
@@ -1075,6 +1150,24 @@ class SheetsApi {
             return json
         }
         throw ApiException("Server sedang sibuk. Silakan coba lagi.")
+    }
+
+    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        stream.use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw ApiException("Ukuran respons server melebihi batas aman.")
+                }
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun parseServerDate(raw: String?): Date? {

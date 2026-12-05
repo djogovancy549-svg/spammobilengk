@@ -224,14 +224,17 @@ fun AttendanceScreen(
         val uri = pendingCameraUri
         if (success && uri != null) {
             addPhotoUris(listOf(uri))
+        } else {
+            mediaStore.cleanupCameraTempFile(uri)
         }
+        pendingCameraUri = null
     }
 
     val launchCamera: () -> Unit = {
         if (attachedPhotos.size >= MAX_ATTENDANCE_PHOTOS) {
             photoError = "Maksimal $MAX_ATTENDANCE_PHOTOS foto untuk setiap absensi."
         } else {
-            val file = File(context.cacheDir, "absen_cam_${System.currentTimeMillis()}.jpg")
+            val file = mediaStore.createCameraTempFile("absen_cam")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             pendingCameraUri = uri
             cameraLauncher.launch(uri)

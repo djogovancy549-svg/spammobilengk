@@ -712,7 +712,9 @@ fun WarningLetterDetailDialog(
                                 putExtra(Intent.EXTRA_SUBJECT, "Surat Peringatan ${meta.code} - ${warning.staffName}")
                                 putExtra(Intent.EXTRA_TEXT, shareText)
                             }
-                            context.startActivity(Intent.createChooser(intent, "Bagikan Surat Peringatan"))
+                            runCatching {
+                                context.startActivity(Intent.createChooser(intent, "Bagikan Surat Peringatan"))
+                            }
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier

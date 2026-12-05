@@ -31,15 +31,31 @@ class OfflineSyncStore(private val context: Context) {
         private const val KEY_TASKS_CACHE = "cached_tasks"
         private const val KEY_WARNINGS_CACHE = "cached_warning_letters"
         private const val KEY_SESSION_CACHE = "cached_offline_session"
+        private const val CURRENT_PBKDF2_ITERATIONS = 60_000
+        private const val OFFLINE_SESSION_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000L
         const val OFFLINE_TOKEN = "__OFFLINE_MODE_TOKEN__"
+    }
+
+    private fun putEncrypted(key: String, plainJson: String) {
+        prefs.edit().putString(key, SecurityUtils.encryptString(plainJson)).apply()
+    }
+
+    private fun getDecrypted(key: String): String? {
+        val stored = prefs.getString(key, null) ?: return null
+        return SecurityUtils.decryptString(stored)
     }
 
     // ---------- Offline Verified Session & Caches ----------
 
-    private fun hashPinForOffline(pin: String, saltHex: String): ByteArray {
-        val spec = PBEKeySpec(pin.toCharArray(), saltHex.toByteArray(Charsets.UTF_8), 20_000, 256)
+    private fun hashPinForOffline(pin: String, saltHex: String, iterations: Int): ByteArray {
+        val spec = PBEKeySpec(pin.toCharArray(), saltHex.toByteArray(Charsets.UTF_8), iterations, 256)
         val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
         return factory.generateSecret(spec).encoded
+    }
+
+    @Synchronized
+    fun clearCachedSession() {
+        prefs.edit().remove(KEY_SESSION_CACHE).apply()
     }
 
     @Synchronized
@@ -47,7 +63,8 @@ class OfflineSyncStore(private val context: Context) {
         val saltBytes = ByteArray(16)
         SecureRandom().nextBytes(saltBytes)
         val saltHex = saltBytes.joinToString("") { "%02x".format(it) }
-        val hashHex = hashPinForOffline(pin, saltHex).joinToString("") { "%02x".format(it) }
+        val hashHex = hashPinForOffline(pin, saltHex, CURRENT_PBKDF2_ITERATIONS)
+            .joinToString("") { "%02x".format(it) }
 
         val obj = JSONObject().apply {
             put("staffId", staff.id)
@@ -57,6 +74,8 @@ class OfflineSyncStore(private val context: Context) {
             put("profilePhotoId", staff.profilePhotoId ?: "")
             put("salt", saltHex)
             put("pinHash", hashHex)
+            put("pbkdf2Iter", CURRENT_PBKDF2_ITERATIONS)
+            put("savedAtMs", System.currentTimeMillis())
             put("officeConfig", JSONObject().apply {
                 if (officeConfig.latitude != null) put("latitude", officeConfig.latitude)
                 if (officeConfig.longitude != null) put("longitude", officeConfig.longitude)
@@ -74,21 +93,26 @@ class OfflineSyncStore(private val context: Context) {
                 put("fieldSesi1MaxDeadline", officeConfig.fieldSesi1MaxDeadline)
             })
         }
-        prefs.edit().putString(KEY_SESSION_CACHE, obj.toString()).apply()
+        putEncrypted(KEY_SESSION_CACHE, obj.toString())
     }
 
     @Synchronized
     fun verifyOfflineLogin(staffId: String, pin: String): LoginSessionData? {
-        val raw = prefs.getString(KEY_SESSION_CACHE, null) ?: return null
+        val raw = getDecrypted(KEY_SESSION_CACHE) ?: return null
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val savedId = obj.optString("staffId").trim()
         if (!savedId.equals(staffId.trim(), ignoreCase = true)) return null
+        val savedAtMs = obj.optLong("savedAtMs", 0L)
+        if (savedAtMs > 0L && (System.currentTimeMillis() - savedAtMs) > OFFLINE_SESSION_MAX_AGE_MS) {
+            return null
+        }
         val saltHex = obj.optString("salt")
         val savedHashHex = obj.optString("pinHash")
         if (saltHex.isBlank() || savedHashHex.isBlank()) return null
+        val iterations = obj.optInt("pbkdf2Iter", 20_000).coerceIn(10_000, 200_000)
 
         val computedHashHex = runCatching {
-            hashPinForOffline(pin.trim(), saltHex).joinToString("") { "%02x".format(it) }
+            hashPinForOffline(pin.trim(), saltHex, iterations).joinToString("") { "%02x".format(it) }
         }.getOrNull() ?: return null
 
         val isValid = MessageDigest.isEqual(
@@ -152,12 +176,12 @@ class OfflineSyncStore(private val context: Context) {
                 if (r.distanceMeters != null) put("distanceMeters", r.distanceMeters)
             })
         }
-        prefs.edit().putString(KEY_ATTENDANCE_CACHE, arr.toString()).apply()
+        putEncrypted(KEY_ATTENDANCE_CACHE, arr.toString())
     }
 
     @Synchronized
     fun loadAttendanceCache(): List<AttendanceRecord> {
-        val raw = prefs.getString(KEY_ATTENDANCE_CACHE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_ATTENDANCE_CACHE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val list = mutableListOf<AttendanceRecord>()
         for (i in 0 until arr.length()) {
@@ -216,12 +240,12 @@ class OfflineSyncStore(private val context: Context) {
                 put("verifierName", t.verifierName)
             })
         }
-        prefs.edit().putString(KEY_TASKS_CACHE, arr.toString()).apply()
+        putEncrypted(KEY_TASKS_CACHE, arr.toString())
     }
 
     @Synchronized
     fun loadTasksCache(): List<StaffTask> {
-        val raw = prefs.getString(KEY_TASKS_CACHE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_TASKS_CACHE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val list = mutableListOf<StaffTask>()
         for (i in 0 until arr.length()) {
@@ -255,13 +279,15 @@ class OfflineSyncStore(private val context: Context) {
     fun saveOfflinePhotos(prefix: String, photos: List<PendingPhotoAttachment>): List<String> {
         val savedPaths = mutableListOf<String>()
         photos.forEachIndexed { idx, photo ->
+            if (!SecurityUtils.isValidImageBytes(photo.bytes)) return@forEachIndexed
             val safePrefix = SecurityUtils.sanitizeIdForFilename(prefix)
             val file = SecurityUtils.resolveSafeChildFile(
                 photoDir,
-                "${safePrefix}_${System.currentTimeMillis()}_$idx.jpg"
+                "${safePrefix}_${System.currentTimeMillis()}_$idx.enc"
             )
             runCatching {
-                FileOutputStream(file).use { out -> out.write(photo.bytes) }
+                val encryptedBytes = SecurityUtils.encryptBytes(photo.bytes)
+                FileOutputStream(file).use { out -> out.write(encryptedBytes) }
                 if (file.exists() && file.length() > 0) {
                     savedPaths.add(file.absolutePath)
                 }
@@ -273,16 +299,19 @@ class OfflineSyncStore(private val context: Context) {
     @Synchronized
     fun loadPhotoAttachments(paths: List<String>, namePrefix: String): List<PendingPhotoAttachment> {
         val list = mutableListOf<PendingPhotoAttachment>()
+        val safePrefix = SecurityUtils.sanitizeIdForFilename(namePrefix)
         paths.forEachIndexed { idx, path ->
             val file = File(path)
-            if (file.exists() && file.length() > 0) {
+            if (file.exists() && file.length() > 0 && SecurityUtils.isFileInsideDir(photoDir, file)) {
                 runCatching {
-                    val bytes = file.readBytes()
+                    val rawBytes = file.readBytes()
+                    val plainBytes = SecurityUtils.decryptBytes(rawBytes) ?: return@runCatching
+                    if (!SecurityUtils.isValidImageBytes(plainBytes)) return@runCatching
                     list.add(
                         PendingPhotoAttachment(
-                            fileName = "${namePrefix}_${idx + 1}.jpg",
+                            fileName = "${safePrefix}_${idx + 1}.jpg",
                             mimeType = "image/jpeg",
-                            bytes = bytes,
+                            bytes = plainBytes,
                             previewUriString = file.toURI().toString()
                         )
                     )
@@ -296,9 +325,8 @@ class OfflineSyncStore(private val context: Context) {
     fun deletePhotoFiles(paths: List<String>) {
         paths.forEach { path ->
             runCatching {
-                val base = photoDir.canonicalPath
                 val f = File(path)
-                if (f.exists() && f.canonicalPath.startsWith(base + File.separator)) {
+                if (f.exists() && SecurityUtils.isFileInsideDir(photoDir, f)) {
                     f.delete()
                 }
             }
@@ -338,7 +366,7 @@ class OfflineSyncStore(private val context: Context) {
 
     @Synchronized
     fun getAttendanceQueue(): List<PendingOfflineAttendance> {
-        val raw = prefs.getString(KEY_ATTENDANCE_QUEUE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_ATTENDANCE_QUEUE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val result = mutableListOf<PendingOfflineAttendance>()
         for (i in 0 until arr.length()) {
@@ -409,7 +437,7 @@ class OfflineSyncStore(private val context: Context) {
                 if (!item.lastError.isNullOrBlank()) put("lastError", item.lastError)
             })
         }
-        prefs.edit().putString(KEY_ATTENDANCE_QUEUE, arr.toString()).apply()
+        putEncrypted(KEY_ATTENDANCE_QUEUE, arr.toString())
     }
 
     // ---------- Offline Facility & Damage Report Queue ----------
@@ -465,7 +493,7 @@ class OfflineSyncStore(private val context: Context) {
 
     @Synchronized
     fun getFacilityQueue(): List<PendingOfflineFacilityReport> {
-        val raw = prefs.getString(KEY_FACILITY_QUEUE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_FACILITY_QUEUE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val result = mutableListOf<PendingOfflineFacilityReport>()
         for (i in 0 until arr.length()) {
@@ -548,7 +576,7 @@ class OfflineSyncStore(private val context: Context) {
                 if (!item.lastError.isNullOrBlank()) put("lastError", item.lastError)
             })
         }
-        prefs.edit().putString(KEY_FACILITY_QUEUE, arr.toString()).apply()
+        putEncrypted(KEY_FACILITY_QUEUE, arr.toString())
     }
 
     // ---------- Offline Task Completion Queue ----------
@@ -578,7 +606,7 @@ class OfflineSyncStore(private val context: Context) {
 
     @Synchronized
     fun getTaskQueue(): List<PendingOfflineTaskCompletion> {
-        val raw = prefs.getString(KEY_TASK_QUEUE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_TASK_QUEUE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val result = mutableListOf<PendingOfflineTaskCompletion>()
         for (i in 0 until arr.length()) {
@@ -625,7 +653,7 @@ class OfflineSyncStore(private val context: Context) {
                 if (!item.lastError.isNullOrBlank()) put("lastError", item.lastError)
             })
         }
-        prefs.edit().putString(KEY_TASK_QUEUE, arr.toString()).apply()
+        putEncrypted(KEY_TASK_QUEUE, arr.toString())
     }
 
     // ---------- Local Cache for Facility Reports ----------
@@ -656,12 +684,12 @@ class OfflineSyncStore(private val context: Context) {
                 put("photoLinks", JSONArray(r.photoLinks))
             })
         }
-        prefs.edit().putString(KEY_FACILITY_CACHE, arr.toString()).apply()
+        putEncrypted(KEY_FACILITY_CACHE, arr.toString())
     }
 
     @Synchronized
     fun loadFacilityReportsCache(): List<FacilityReport> {
-        val raw = prefs.getString(KEY_FACILITY_CACHE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_FACILITY_CACHE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val list = mutableListOf<FacilityReport>()
         for (i in 0 until arr.length()) {
@@ -720,7 +748,7 @@ class OfflineSyncStore(private val context: Context) {
                 put("issuedBy", w.issuedBy)
             })
         }
-        prefs.edit().putString(KEY_WARNINGS_CACHE, arr.toString()).apply()
+        putEncrypted(KEY_WARNINGS_CACHE, arr.toString())
     }
 
     @Synchronized
@@ -732,7 +760,7 @@ class OfflineSyncStore(private val context: Context) {
 
     @Synchronized
     fun loadWarningLettersCache(): List<WarningLetter> {
-        val raw = prefs.getString(KEY_WARNINGS_CACHE, null) ?: return emptyList()
+        val raw = getDecrypted(KEY_WARNINGS_CACHE) ?: return emptyList()
         val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
         val list = mutableListOf<WarningLetter>()
         for (i in 0 until arr.length()) {

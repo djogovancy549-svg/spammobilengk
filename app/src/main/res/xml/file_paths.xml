@@ -2,8 +2,5 @@
 <paths>
     <cache-path
         name="camera_photos"
-        path="." />
-    <files-path
-        name="app_files"
-        path="." />
+        path="cam_tmp/" />
 </paths>

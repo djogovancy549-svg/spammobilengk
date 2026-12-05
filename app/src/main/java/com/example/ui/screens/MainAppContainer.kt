@@ -92,7 +92,8 @@ fun MainAppContainer() {
     var failedLoginAttempts by remember { mutableIntStateOf(0) }
     var lockoutUntilMs by remember { mutableLongStateOf(0L) }
     var cooldownSeconds by remember { mutableIntStateOf(0) }
-    val isRootedWarning = remember { SecurityUtils.isDevicePotentiallyRooted() }
+    val securityStatus = remember { SecurityUtils.inspectDeviceSecurity() }
+    val isRootedWarning = securityStatus.isRooted
     var pausedAtMs by remember { mutableLongStateOf(0L) }
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -539,7 +540,10 @@ fun MainAppContainer() {
             performance = null
             performanceError = null
             attendanceTargetType = null
+            showInfoDialog = false
+            showBannerManager = false
             tabIndex = 0
+            offlineStore.clearCachedSession()
         }
     }
 
@@ -621,7 +625,14 @@ fun MainAppContainer() {
                 try {
                     if (!networkMonitor.refresh()) {
                         if (!enterOfflineSession(staffId, pin)) {
-                            loginError = "Tidak ada koneksi internet dan belum ada sesi offline tersimpan untuk ID & PIN ini."
+                            failedLoginAttempts += 1
+                            if (failedLoginAttempts >= 5) {
+                                lockoutUntilMs = System.currentTimeMillis() + 30_000L
+                                cooldownSeconds = 30
+                                loginError = "Terlalu banyak percobaan masuk gagal. Tunggu 30 detik sebelum mencoba lagi."
+                            } else {
+                                loginError = "Tidak ada koneksi internet dan kombinasi ID/PIN offline tidak cocok atau belum tersimpan."
+                            }
                         }
                         return@launch
                     }
@@ -665,7 +676,14 @@ fun MainAppContainer() {
                     }
                 } catch (_: NetworkUnavailableException) {
                     if (!enterOfflineSession(staffId, pin)) {
-                        loginError = "Server tidak terjangkau (offline) dan belum ada sesi offline tersimpan untuk ID & PIN ini."
+                        failedLoginAttempts += 1
+                        if (failedLoginAttempts >= 5) {
+                            lockoutUntilMs = System.currentTimeMillis() + 30_000L
+                            cooldownSeconds = 30
+                            loginError = "Terlalu banyak percobaan masuk gagal. Tunggu 30 detik sebelum mencoba lagi."
+                        } else {
+                            loginError = "Server tidak terjangkau (offline) dan kombinasi ID/PIN offline tidak cocok atau belum tersimpan."
+                        }
                     }
                 } catch (e: Exception) {
                     failedLoginAttempts += 1
@@ -689,6 +707,7 @@ fun MainAppContainer() {
             loading = loggingIn,
             cooldownSeconds = cooldownSeconds,
             isRootedWarning = isRootedWarning,
+            securityWarningMessage = securityStatus.summaryMessage(),
             serverError = loginError,
             onClearError = { loginError = null },
             onLogin = loginAction
